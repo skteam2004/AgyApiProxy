@@ -16,4 +16,13 @@
     <InternalsVisibleTo Include="AgyApiProxy.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Remove="wwwroot\_generated\**" />
+    <None Remove="wwwroot\_generated\**" />
+    <Watch Remove="wwwroot\_generated\**" />
+    <Content Remove="sandbox-cwd\**" />
+    <None Remove="sandbox-cwd\**" />
+    <Watch Remove="sandbox-cwd\**" />
+  </ItemGroup>
+
 </Project>
