@@ -634,6 +634,148 @@
       text-align: center;
       margin-top: 6px;
     }
+
+    /* Worker badge & Pool popover */
+    .worker-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.32);
+      color: #6ee7b7;
+      margin-left: 4px;
+    }
+    .pool-popover {
+      position: absolute;
+      top: 48px;
+      right: 12px;
+      width: 310px;
+      padding: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 30;
+    }
+    .pool-popover.open { display: flex; }
+    .pool-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .pool-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+    .pool-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+    }
+    .pool-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .pool-id {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .pool-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+    .pool-dot.cooldown { background: #fbbf24; }
+    .pool-dot.disabled { background: var(--subtle); }
+    .pool-meta { font-size: 10.5px; color: var(--muted); }
+    .pool-err { font-size: 10.5px; color: var(--danger); word-break: break-word; }
+
+    /* Image generation UI */
+    .composer.image-mode {
+      border-color: rgba(236, 72, 153, 0.5);
+      box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.12);
+    }
+    .img-mode-btn.active {
+      background: rgba(236, 72, 153, 0.16);
+      border-color: rgba(236, 72, 153, 0.48);
+      color: #f9a8d4;
+    }
+    .img-size-select {
+      display: none;
+      appearance: none;
+      background: var(--surface-2);
+      color: #f9a8d4;
+      border: 1px solid rgba(236, 72, 153, 0.35);
+      border-radius: 7px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+      height: 28px;
+      flex-shrink: 0;
+    }
+    .img-size-select.show { display: inline-block; }
+    .gen-img-card {
+      margin: 8px 0;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      overflow: hidden;
+      max-width: 440px;
+    }
+    .gen-img-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 440px;
+      object-fit: contain;
+      background: #000;
+    }
+    .gen-img-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .gen-img-actions a {
+      color: #c7d2fe;
+      text-decoration: none;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .gen-img-actions a:hover { border-color: var(--border-strong); color: var(--text); }
   </style>
 </head>
 <body>
@@ -644,6 +786,10 @@
       <span class="conv-pill" id="convPill" title="Đang tiếp tục phiên Antigravity"></span>
     </div>
     <div class="topbar-right">
+      <button class="pill-toggle" id="poolBtn" type="button" title="Trạng thái Worker Pool">
+        <span class="indicator" id="poolIndicator"></span>
+        <span id="poolBtnText">Pool</span>
+      </button>
       <button class="pill-toggle active" id="docsToggle" type="button" title="Tự nạp OpenAPI spec">
         <span class="indicator"></span>
         <span>Docs</span>
@@ -673,6 +819,14 @@
       </div>
       <div class="key-msg" id="keyMsg"></div>
     </div>
+
+    <div class="pool-popover" id="poolPopover">
+      <div class="pool-head">
+        <span id="poolTitle">Worker Pool</span>
+        <button class="copy-btn" id="refreshPoolBtn" type="button">Refresh</button>
+      </div>
+      <div class="pool-list" id="poolList"></div>
+    </div>
   </header>
 
   <div class="workspace">
@@ -685,10 +839,10 @@
             </div>
             <h1>Ask AI</h1>
             <div class="suggestions">
+              <button class="card-prompt" type="button" data-prompt="/image Một chú mèo lông xù dễ thương ngồi bên cửa sổ đầy nắng, phong cách điện ảnh">✨ Tạo ảnh mèo</button>
               <button class="card-prompt" type="button" data-prompt="Hướng dẫn ngắn gọn cách cắm SDK @google/genai (JS/TS) vào proxy này kèm code mẫu.">@google/genai</button>
               <button class="card-prompt" type="button" data-prompt="Viết code C# dùng HttpClient gọi streaming :streamGenerateContent?alt=sse trên proxy này.">C# Streaming</button>
               <button class="card-prompt" type="button" data-prompt="Cách gửi ảnh (base64 inlineData) lên API generateContent?">Gửi ảnh API</button>
-              <button class="card-prompt" type="button" data-prompt="Cách bật bảo vệ bằng ApiKeys trong appsettings.json và truyền key từ client?">API Key</button>
             </div>
           </div>
         </div>
@@ -697,12 +851,20 @@
       <footer>
         <div class="composer-shell">
           <div class="attach-preview" id="attachPreview"></div>
-          <div class="composer">
+          <div class="composer" id="composerBox">
             <input type="file" id="imageInput" accept="image/*" multiple style="display:none;" />
             <button class="icon-btn" id="attachBtn" type="button" title="Đính kèm ảnh (hoặc dán Ctrl+V)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
             </button>
-            <textarea id="promptInput" rows="1" placeholder="Hỏi về API, chat hoặc dán ảnh (Ctrl+V)..."></textarea>
+            <button class="icon-btn img-mode-btn" id="imageModeBtn" type="button" title="Bật/tắt chế độ tạo ảnh (hoặc gõ /image <mô tả>)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            </button>
+            <select class="img-size-select" id="imageSizeSelect" title="Tỷ lệ ảnh">
+              <option value="1:1">1:1</option>
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+            </select>
+            <textarea id="promptInput" rows="1" placeholder="Hỏi về API, dán ảnh (Ctrl+V), hoặc gõ /image để tạo ảnh..."></textarea>
             <button class="send-btn" id="sendBtn" type="button" title="Gửi (Enter)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
             </button>
@@ -732,7 +894,17 @@
   <script>
     const modelSelect = document.getElementById('modelSelect');
     const convPill = document.getElementById('convPill');
+    const poolBtn = document.getElementById('poolBtn');
+    const poolBtnText = document.getElementById('poolBtnText');
+    const poolIndicator = document.getElementById('poolIndicator');
+    const poolPopover = document.getElementById('poolPopover');
+    const poolTitle = document.getElementById('poolTitle');
+    const poolList = document.getElementById('poolList');
+    const refreshPoolBtn = document.getElementById('refreshPoolBtn');
     const docsToggle = document.getElementById('docsToggle');
+    const composerBox = document.getElementById('composerBox');
+    const imageModeBtn = document.getElementById('imageModeBtn');
+    const imageSizeSelect = document.getElementById('imageSizeSelect');
     const historyBtn = document.getElementById('historyBtn');
     const historySidebar = document.getElementById('historySidebar');
     const historyListEl = document.getElementById('historyList');
@@ -771,6 +943,7 @@
     let openApiSummary = '';
     let abortController = null;
     let docsEnabled = true;
+    let imageMode = false;
 
     const isEmbedded = new URLSearchParams(window.location.search).get('embed') === '1';
     if (isEmbedded) {
@@ -822,7 +995,7 @@
         title,
         model,
         updatedAt: now,
-        messages: history.map(m => ({ role: m.role, text: m.text }))
+        messages: history.map(m => ({ role: m.role, text: m.text, workerId: m.workerId || null }))
       };
       if (idx >= 0) localSessions.splice(idx, 1);
       localSessions.unshift(record);
@@ -941,7 +1114,7 @@
       if (!s) return;
       activeSessionId = s.id;
       activeAgyConversationId = s.agyConversationId || null;
-      history = (s.messages || []).map(m => ({ role: m.role, text: m.text }));
+      history = (s.messages || []).map(m => ({ role: m.role, text: m.text, workerId: m.workerId || null }));
       if (s.model && [...modelSelect.options].some(o => o.value === s.model)) {
         modelSelect.value = s.model;
       }
@@ -954,7 +1127,7 @@
           if (msg.role === 'user') {
             appendUserMessage(msg.text);
           } else {
-            const el = appendModelMessage(s.model || 'Assistant');
+            const el = appendModelMessage(s.model || 'Assistant', msg.workerId);
             el.querySelector('.msg-body').innerHTML = renderMarkdown(msg.text);
           }
         }
@@ -1009,12 +1182,78 @@
 
     keyBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      poolPopover.classList.remove('open');
       keyPopover.classList.toggle('open');
       if (keyPopover.classList.contains('open')) apiKeyInput.focus();
     });
+    poolBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      keyPopover.classList.remove('open');
+      const open = poolPopover.classList.toggle('open');
+      if (open) refreshPoolStatus();
+    });
+    refreshPoolBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      refreshPoolStatus();
+    });
     document.addEventListener('click', (e) => {
       if (!keyPopover.contains(e.target) && e.target !== keyBtn) keyPopover.classList.remove('open');
+      if (!poolPopover.contains(e.target) && !poolBtn.contains(e.target)) poolPopover.classList.remove('open');
     });
+
+    function setImageMode(enabled) {
+      imageMode = enabled;
+      imageModeBtn.classList.toggle('active', enabled);
+      composerBox.classList.toggle('image-mode', enabled);
+      imageSizeSelect.classList.toggle('show', enabled);
+      promptInput.placeholder = enabled
+        ? 'Mô tả ảnh muốn tạo (vd: Một chú mèo dễ thương bên cửa sổ)...'
+        : 'Hỏi về API, dán ảnh (Ctrl+V), hoặc gõ /image để tạo ảnh...';
+    }
+    imageModeBtn.addEventListener('click', () => {
+      setImageMode(!imageMode);
+      promptInput.focus();
+    });
+
+    async function refreshPoolStatus() {
+      try {
+        const res = await fetch('/health', { headers: buildHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        const workers = data.workers || [];
+        if (workers.length === 0) {
+          poolBtnText.textContent = data.cliAvailable ? 'Local CLI' : 'Local (off)';
+          poolBtn.classList.toggle('active', !!data.cliAvailable);
+          poolTitle.textContent = 'Chế độ: Local CLI';
+          poolList.innerHTML = `<div class="pool-row"><div class="pool-meta">Đang chạy trực tiếp agy trên máy host (${data.activeRequests || 0}/${data.maxConcurrentRequests || 0} active).</div></div>`;
+          return;
+        }
+
+        const healthyCount = workers.filter(w => w.status === 'healthy').length;
+        poolBtnText.textContent = `${healthyCount}/${workers.length} pool`;
+        poolBtn.classList.toggle('active', healthyCount > 0);
+        poolIndicator.style.background = healthyCount > 0 ? 'var(--green)' : 'var(--danger)';
+        poolTitle.textContent = `Worker Pool (${healthyCount}/${workers.length} healthy)`;
+
+        poolList.innerHTML = workers.map(w => {
+          const dotCls = w.status === 'healthy' ? '' : (w.status === 'cooldown' ? 'cooldown' : 'disabled');
+          const cdText = w.cooldownUntil ? ` · hồi phục ${new Date(w.cooldownUntil).toLocaleTimeString()}` : '';
+          const errHtml = w.lastError ? `<div class="pool-err">${escapeHtml(w.lastError)}</div>` : '';
+          return `
+            <div class="pool-row">
+              <div class="pool-row-top">
+                <span class="pool-id"><span class="pool-dot ${dotCls}"></span>${escapeHtml(w.id)}</span>
+                <span class="pool-meta">${w.activeRequests}/${w.maxConcurrentRequests} · ${escapeHtml(w.status)}</span>
+              </div>
+              <div class="pool-meta">${escapeHtml(w.baseUrl)}${cdText}</div>
+              ${errHtml}
+            </div>
+          `;
+        }).join('');
+      } catch {
+        poolBtnText.textContent = 'Offline';
+      }
+    }
 
     historyBtn.addEventListener('click', () => {
       const isOpen = historySidebar.classList.toggle('open');
@@ -1177,6 +1416,14 @@
         if (!line) { closeList(); continue; }
         if (/^@@BLOCK_\d+@@$/.test(line)) { closeList(); html.push(line); continue; }
         if (/^[-*_]{3,}$/.test(line)) { closeList(); html.push('<hr />'); continue; }
+        const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+        if (imgMatch && (/^(\/|https?:\/\/)/i.test(imgMatch[2]))) {
+          closeList();
+          const alt = imgMatch[1] || 'Generated image';
+          const url = imgMatch[2];
+          html.push(`<div class="gen-img-card"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${alt}" loading="lazy" /></a><div class="gen-img-actions"><span>${alt}</span><div style="display:flex;gap:6px;"><a href="${url}" target="_blank" rel="noopener">Mở ảnh</a><a href="${url}" download>Tải về</a></div></div></div>`);
+          continue;
+        }
         const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
         if (hMatch) { closeList(); const lvl = Math.min(4, hMatch[1].length); html.push(`<h${lvl}>${formatInline(hMatch[2])}</h${lvl}>`); continue; }
         const bqMatch = line.match(/^&gt;\s?(.*)$/);
@@ -1214,13 +1461,14 @@
       chatScroll.scrollTop = chatScroll.scrollHeight;
     }
 
-    function appendModelMessage(modelName) {
+    function appendModelMessage(modelName, workerId = null) {
       emptyStateEl.style.display = 'none';
       const el = document.createElement('div');
       el.className = 'msg model';
+      const workerHtml = workerId ? `<span class="worker-badge">${escapeHtml(workerId)}</span>` : '<span class="worker-badge" style="display:none;"></span>';
       el.innerHTML = `
         <div class="msg-head">
-          <span class="msg-head-left"><span class="ai-badge">A</span><span>${escapeHtml(modelName)}</span></span>
+          <span class="msg-head-left"><span class="ai-badge">A</span><span>${escapeHtml(modelName)}</span>${workerHtml}</span>
           <span class="meta"></span>
         </div>
         <div class="msg-body"><div class="typing"><span></span><span></span><span></span></div></div>
@@ -1228,6 +1476,78 @@
       messagesEl.appendChild(el);
       chatScroll.scrollTop = chatScroll.scrollHeight;
       return el;
+    }
+
+    function setWorkerBadge(botEl, workerId) {
+      if (!workerId) return;
+      const badge = botEl.querySelector('.worker-badge');
+      if (badge) {
+        badge.textContent = workerId;
+        badge.style.display = 'inline-flex';
+      }
+    }
+
+    async function generateImageInChat(promptText, model, displayModel) {
+      const botEl = appendModelMessage(`${displayModel} · Image`);
+      const bodyEl = botEl.querySelector('.msg-body');
+      const metaEl = botEl.querySelector('.meta');
+
+      abortController = new AbortController();
+      sendBtn.style.display = 'none';
+      stopBtn.style.display = 'inline-flex';
+      updateStatus('Đang tạo ảnh (có thể mất 15–45 giây)...');
+
+      try {
+        const res = await fetch('/v1/images/generations', {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            prompt: promptText,
+            model,
+            n: 1,
+            size: imageSizeSelect.value || '1:1',
+            response_format: 'url'
+          }),
+          signal: abortController.signal
+        });
+
+        if (!res.ok) {
+          if (res.status === 401) {
+            keyPopover.classList.add('open');
+            apiKeyInput.focus();
+          }
+          const errText = await res.text();
+          throw new Error(`HTTP ${res.status}: ${errText}`);
+        }
+
+        const data = await res.json();
+        const item = data.data?.[0];
+        if (!item?.url && !item?.b64_json) {
+          throw new Error('Không nhận được ảnh từ server.');
+        }
+
+        const imgUrl = item.url || `data:image/png;base64,${item.b64_json}`;
+        const mdReply = `![${promptText.slice(0, 60)}](${imgUrl})`;
+        bodyEl.innerHTML = renderMarkdown(mdReply);
+        metaEl.textContent = imageSizeSelect.value || '1:1';
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+
+        history.push({ role: 'model', text: mdReply });
+        saveCurrentLocalTurn();
+        refreshPoolStatus();
+        updateStatus();
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          updateStatus('Đã dừng');
+        } else {
+          bodyEl.innerHTML = `<p style="color:var(--danger);">${escapeHtml(err.message)}</p>`;
+          updateStatus('Tạo ảnh thất bại');
+        }
+      } finally {
+        abortController = null;
+        sendBtn.style.display = 'inline-flex';
+        stopBtn.style.display = 'none';
+      }
     }
 
     async function sendMessage(textOverride) {
@@ -1247,9 +1567,19 @@
 
       const model = modelSelect.value || 'gemini-4-hydrogen-medium';
       const displayModel = modelSelect.options[modelSelect.selectedIndex]?.textContent || model;
+
+      // Support /image or /img command or active Image Mode toggle
+      const slashImg = text.match(/^\/(?:image|img)\s+([\s\S]+)$/i);
+      if (slashImg || (imageMode && imgsToSend.length === 0 && text)) {
+        const imgPrompt = slashImg ? slashImg[1].trim() : text;
+        await generateImageInChat(imgPrompt, model, displayModel);
+        return;
+      }
+
       const botEl = appendModelMessage(displayModel);
       const bodyEl = botEl.querySelector('.msg-body');
       const metaEl = botEl.querySelector('.meta');
+      let resolvedWorkerId = null;
 
       abortController = new AbortController();
       sendBtn.style.display = 'none';
@@ -1309,6 +1639,10 @@
               activeAgyConversationId = payload.conversationId;
               updateConvPill();
             }
+            if (payload.workerId) {
+              resolvedWorkerId = payload.workerId;
+              setWorkerBadge(botEl, resolvedWorkerId);
+            }
             if (evType === 'delta' && payload.text) {
               fullReply += payload.text;
               bodyEl.innerHTML = renderMarkdown(fullReply);
@@ -1321,8 +1655,9 @@
           }
         }
 
-        history.push({ role: 'model', text: fullReply });
+        history.push({ role: 'model', text: fullReply, workerId: resolvedWorkerId });
         saveCurrentLocalTurn();
+        refreshPoolStatus();
         if (historySidebar.classList.contains('open') && activeTab === 'agy') fetchAgyConversations();
         updateStatus();
       } catch (err) {
@@ -1363,6 +1698,7 @@
         openLocalSession(activeSessionId);
       }
       fetchAgyConversations();
+      refreshPoolStatus();
     });
   </script>
 </body>
