@@ -11,4 +11,10 @@ public interface IAgyCliRunner
     Task<IReadOnlyList<AgyConversationSummary>> ListConversationsAsync(int limit, CancellationToken ct);
     Task<bool> DeleteConversationAsync(string conversationId, CancellationToken ct);
     Task<bool> CheckHealthAsync(CancellationToken ct);
+    Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+        string? responseText,
+        string? conversationId,
+        string? workerId,
+        CancellationToken ct) => Task.FromResult<WorkerImageBytes?>(null);
+    IReadOnlyList<WorkerStatusSnapshot> GetWorkerStatuses() => [];
 }

@@ -75,6 +75,21 @@ internal sealed class FakeAgyCliRunner : IAgyCliRunner
         Task.FromResult(conversationId == "conv-fake-001");
 
     public Task<bool> CheckHealthAsync(CancellationToken ct) => Task.FromResult(true);
+
+    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+        string? responseText,
+        string? conversationId,
+        string? workerId,
+        CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(responseText) && File.Exists(responseText))
+        {
+            var bytes = await File.ReadAllBytesAsync(responseText, ct);
+            return new WorkerImageBytes(bytes, Path.GetExtension(responseText));
+        }
+
+        return null;
+    }
 }
 
 internal sealed class TestProxyFactory : WebApplicationFactory<Program>

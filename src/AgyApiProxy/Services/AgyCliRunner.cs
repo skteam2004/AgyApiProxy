@@ -1,169 +1,250 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using AgyApiProxy.Models;
 using AgyApiProxy.Options;
 using Microsoft.Extensions.Options;
 
 namespace AgyApiProxy.Services;
 
-public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
+public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 {
-    private readonly IOptions<AgyProxyOptions> _options;
-    private readonly ILogger<AgyCliRunner> _logger;
-    private readonly SemaphoreSlim _concurrencyGate;
-    private readonly SemaphoreSlim _modelsCacheLock = new(1, 1);
-    private int _activeRequests;
+    private static readonly AgyWorkerOptions LocalWorkerOptions = new()
+    {
+        Id = LocalCliWorkerTransport.LocalWorkerId,
+        BaseUrl = "local://agy",
+        Enabled = true
+    };
 
+    private readonly IOptions<AgyProxyOptions> _options;
+    private readonly WorkerPoolManager _pool;
+    private readonly LocalCliWorkerTransport _localTransport;
+    private readonly IAgyWorkerTransport _poolTransport;
+    private readonly ILogger<AgyCliRunner> _logger;
+    private readonly SemaphoreSlim _localConcurrencyGate;
+    private readonly SemaphoreSlim _modelsCacheLock = new(1, 1);
+
+    private int _localActiveRequests;
     private IReadOnlyList<AgyModelDescriptor>? _cachedModels;
     private DateTimeOffset _modelsCacheExpiry = DateTimeOffset.MinValue;
 
-    public AgyCliRunner(IOptions<AgyProxyOptions> options, ILogger<AgyCliRunner> logger)
+    public AgyCliRunner(
+        IOptions<AgyProxyOptions> options,
+        WorkerPoolManager pool,
+        LocalCliWorkerTransport localTransport,
+        IAgyWorkerTransport poolTransport,
+        ILogger<AgyCliRunner> logger)
     {
         _options = options;
+        _pool = pool;
+        _localTransport = localTransport;
+        _poolTransport = poolTransport;
         _logger = logger;
         var maxConcurrent = Math.Max(1, options.Value.MaxConcurrentRequests);
-        _concurrencyGate = new SemaphoreSlim(maxConcurrent, maxConcurrent);
+        _localConcurrencyGate = new SemaphoreSlim(maxConcurrent, maxConcurrent);
     }
 
-    public int ActiveRequests => Volatile.Read(ref _activeRequests);
+    public int ActiveRequests => _pool.HasWorkers
+        ? _pool.TotalActiveRequests
+        : Volatile.Read(ref _localActiveRequests);
 
-    public async IAsyncEnumerable<AgyStreamEvent> StreamAsync(
+    public IReadOnlyList<WorkerStatusSnapshot> GetWorkerStatuses() => _pool.GetSnapshots();
+
+    public IAsyncEnumerable<AgyStreamEvent> StreamAsync(AgyRunRequest request, CancellationToken ct) =>
+        _pool.HasWorkers
+            ? StreamFromPoolAsync(request, ct)
+            : StreamLocalAsync(request, ct);
+
+    private async IAsyncEnumerable<AgyStreamEvent> StreamLocalAsync(
         AgyRunRequest request,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var opts = _options.Value;
-        var timeoutSeconds = request.TimeoutSeconds ?? opts.RequestTimeoutSeconds;
-        var timeout = TimeSpan.FromSeconds(Math.Max(5, timeoutSeconds));
+        var timeoutSeconds = Math.Max(5, request.TimeoutSeconds ?? opts.RequestTimeoutSeconds);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(timeout);
+        linkedCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         var effectiveCt = linkedCts.Token;
 
-        var acquired = await _concurrencyGate.WaitAsync(TimeSpan.FromSeconds(15), effectiveCt);
+        var acquired = await _localConcurrencyGate.WaitAsync(TimeSpan.FromSeconds(15), effectiveCt);
         if (!acquired)
         {
             throw new InvalidOperationException("Proxy concurrency limit reached. Please retry shortly.");
         }
 
-        Interlocked.Increment(ref _activeRequests);
-        Process? process = null;
-        var tempImageFiles = new List<string>();
-
+        Interlocked.Increment(ref _localActiveRequests);
         try
         {
-            var workingDir = EnsureSandboxWorkingDirectory(opts.SandboxWorkingDirectory);
-            var effectivePrompt = request.Prompt;
-
-            if (request.Images is { Count: > 0 })
+            await foreach (var evt in _localTransport.StreamAsync(LocalWorkerOptions, request, timeoutSeconds, effectiveCt))
             {
-                tempImageFiles = SaveTempImages(workingDir, request.Images);
-                if (tempImageFiles.Count > 0)
-                {
-                    var imgNote = new StringBuilder();
-                    imgNote.AppendLine(effectivePrompt);
-                    imgNote.AppendLine();
-                    imgNote.AppendLine("[Attached Images - inspect these files using view_file to answer the user's request]");
-                    foreach (var file in tempImageFiles)
-                    {
-                        imgNote.AppendLine($"- {file}");
-                    }
-                    effectivePrompt = imgNote.ToString().Trim();
-                }
-            }
-
-            var startInfo = BuildStartInfo(opts, request with { Prompt = effectivePrompt }, workingDir, (int)timeout.TotalSeconds);
-
-            process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-            if (!process.Start())
-            {
-                throw new InvalidOperationException($"Failed to start agy CLI at '{opts.CliPath}'.");
-            }
-
-            // Capture stderr concurrently to avoid pipe deadlocks
-            var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
-
-            // Send prompt via --input-format stream-json on UTF-8 stdin (no Windows 32KB arg limit!)
-            var inputFrame = JsonSerializer.Serialize(new
-            {
-                @event = "user",
-                message = new { content = effectivePrompt }
-            });
-            await process.StandardInput.WriteLineAsync(inputFrame.AsMemory(), effectiveCt);
-            await process.StandardInput.FlushAsync(effectiveCt);
-            process.StandardInput.Close();
-
-            using var killReg = effectiveCt.Register(() => TryKillProcess(process));
-
-            var sawResult = false;
-            while (true)
-            {
-                string? line;
-                try
-                {
-                    line = await process.StandardOutput.ReadLineAsync(effectiveCt);
-                }
-                catch (OperationCanceledException)
-                {
-                    TryKillProcess(process);
-                    throw;
-                }
-
-                if (line is null)
-                {
-                    break;
-                }
-
-                var evt = AgyStreamParser.ParseLine(line);
-                if (evt is null)
-                {
-                    continue;
-                }
-
-                if (evt.Type == AgyEventType.Result)
-                {
-                    sawResult = true;
-                }
-
                 yield return evt;
-            }
-
-            await process.WaitForExitAsync(effectiveCt);
-            var stderr = await stderrTask;
-
-            if (process.ExitCode != 0 && !sawResult)
-            {
-                var errMsg = string.IsNullOrWhiteSpace(stderr)
-                    ? $"agy CLI exited with code {process.ExitCode}."
-                    : stderr.Trim();
-                _logger.LogWarning("agy CLI exited with code {ExitCode}: {Stderr}", process.ExitCode, errMsg);
-                yield return new AgyStreamEvent(AgyEventType.Error, ErrorMessage: errMsg);
             }
         }
         finally
         {
-            if (process is not null)
-            {
-                TryKillProcess(process);
-                process.Dispose();
-            }
-
-            foreach (var file in tempImageFiles)
-            {
-                try { if (File.Exists(file)) File.Delete(file); } catch { /* ignore cleanup error */ }
-            }
-
-            Interlocked.Decrement(ref _activeRequests);
-            _concurrencyGate.Release();
+            Interlocked.Decrement(ref _localActiveRequests);
+            _localConcurrencyGate.Release();
         }
+    }
+
+    private async IAsyncEnumerable<AgyStreamEvent> StreamFromPoolAsync(
+        AgyRunRequest request,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var opts = _options.Value;
+        var timeoutSeconds = Math.Max(5, request.TimeoutSeconds ?? opts.RequestTimeoutSeconds);
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        var effectiveCt = linkedCts.Token;
+
+        var maxAttempts = Math.Clamp(opts.MaxFailoverAttempts, 1, Math.Max(1, _pool.AllSlots.Count));
+        var excludedWorkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? lastError = null;
+
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var selection = _pool.SelectWorker(
+                request.ConversationId,
+                excludedWorkers,
+                opts.FallbackOnPinnedWorkerQuota);
+
+            if (selection.Slot is null)
+            {
+                yield return new AgyStreamEvent(
+                    AgyEventType.Error,
+                    ErrorMessage: selection.ErrorMessage ?? lastError ?? "No healthy agy worker is available.");
+                yield break;
+            }
+
+            var slot = selection.Slot;
+            var attemptRequest = selection.DroppedConversationPin
+                ? request with { ConversationId = null }
+                : request;
+
+            var acquired = await slot.ConcurrencyGate.WaitAsync(TimeSpan.FromSeconds(15), effectiveCt);
+            if (!acquired)
+            {
+                excludedWorkers.Add(slot.Id);
+                lastError = $"Worker '{slot.Id}' concurrency limit reached.";
+                _logger.LogWarning("Worker '{WorkerId}' concurrency limit reached; attempting failover.", slot.Id);
+                continue;
+            }
+
+            slot.IncrementActive();
+            var shouldRetry = false;
+
+            try
+            {
+                var preContentBuffer = new List<AgyStreamEvent>();
+                var hasFlushedContent = false;
+
+                await foreach (var evt in _poolTransport.StreamAsync(slot.Options, attemptRequest, timeoutSeconds, effectiveCt))
+                {
+                    if (!hasFlushedContent)
+                    {
+                        var isFailureEvent =
+                            evt.Type == AgyEventType.Error ||
+                            (evt.Type == AgyEventType.Result &&
+                             (!string.Equals(evt.Status, "SUCCESS", StringComparison.OrdinalIgnoreCase) ||
+                              !string.IsNullOrEmpty(evt.ErrorMessage)));
+
+                        if (isFailureEvent)
+                        {
+                            var errMsg = evt.ErrorMessage ?? $"Worker '{slot.Id}' returned status '{evt.Status}'.";
+                            var errKind = AgyErrorClassifier.Classify(errMsg);
+
+                            if (AgyErrorClassifier.IsRetryable(errKind))
+                            {
+                                var cooldown = GetCooldownDuration(opts, errKind);
+                                _pool.MarkCooldown(slot.Id, cooldown, errMsg);
+                                excludedWorkers.Add(slot.Id);
+                                lastError = errMsg;
+
+                                _logger.LogWarning(
+                                    "Worker '{WorkerId}' failed before first content delta ({ErrorKind}): {Error}. Cooldown {CooldownSeconds}s.",
+                                    slot.Id, errKind, errMsg, (int)cooldown.TotalSeconds);
+
+                                if (!selection.IsPinnedConversation || opts.FallbackOnPinnedWorkerQuota)
+                                {
+                                    shouldRetry = true;
+                                    break;
+                                }
+
+                                // Pinned conversation with fallback disabled: surface the error clearly
+                                yield return new AgyStreamEvent(AgyEventType.Error, ErrorMessage: errMsg, WorkerId: slot.Id);
+                                yield break;
+                            }
+
+                            // Non-retryable error: flush any buffered metadata + error
+                            foreach (var buffered in preContentBuffer)
+                            {
+                                yield return buffered;
+                            }
+                            yield return evt;
+                            yield break;
+                        }
+
+                        var isContentEvent =
+                            evt.Type is AgyEventType.TextDelta or AgyEventType.ThinkingDelta or AgyEventType.Result;
+
+                        if (isContentEvent)
+                        {
+                            hasFlushedContent = true;
+                            _pool.MarkHealthy(slot.Id);
+
+                            foreach (var buffered in preContentBuffer)
+                            {
+                                RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                                yield return buffered;
+                            }
+                            preContentBuffer.Clear();
+
+                            RecordAffinityIfPresent(evt.ConversationId, slot.Id);
+                            yield return evt;
+                        }
+                        else
+                        {
+                            preContentBuffer.Add(evt);
+                        }
+                    }
+                    else
+                    {
+                        RecordAffinityIfPresent(evt.ConversationId, slot.Id);
+                        yield return evt;
+                    }
+                }
+
+                if (!shouldRetry)
+                {
+                    if (!hasFlushedContent && preContentBuffer.Count > 0)
+                    {
+                        foreach (var buffered in preContentBuffer)
+                        {
+                            RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                            yield return buffered;
+                        }
+                    }
+
+                    yield break;
+                }
+            }
+            finally
+            {
+                slot.DecrementActive();
+                slot.ConcurrencyGate.Release();
+            }
+        }
+
+        yield return new AgyStreamEvent(
+            AgyEventType.Error,
+            ErrorMessage: lastError ?? "All agy worker failover attempts failed.");
     }
 
     public async Task<AgyRunResult> RunAsync(AgyRunRequest request, CancellationToken ct)
     {
         var sb = new StringBuilder();
         string? conversationId = request.ConversationId;
+        string? workerId = null;
         string status = "SUCCESS";
         string? errorMessage = null;
         string? fullResponse = null;
@@ -172,6 +253,7 @@ public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
         await foreach (var evt in StreamAsync(request, ct))
         {
             conversationId ??= evt.ConversationId;
+            workerId ??= evt.WorkerId;
             if (evt.Usage is not null)
             {
                 usage = evt.Usage;
@@ -187,6 +269,10 @@ public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
                     if (!string.IsNullOrEmpty(evt.ConversationId))
                     {
                         conversationId = evt.ConversationId;
+                    }
+                    if (!string.IsNullOrEmpty(evt.WorkerId))
+                    {
+                        workerId = evt.WorkerId;
                     }
                     if (!string.IsNullOrEmpty(evt.FullResponse))
                     {
@@ -210,7 +296,7 @@ public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
         }
 
         var text = !string.IsNullOrEmpty(fullResponse) ? fullResponse : sb.ToString();
-        return new AgyRunResult(text, conversationId, status, usage, errorMessage);
+        return new AgyRunResult(text, conversationId, status, usage, errorMessage, workerId);
     }
 
     public async Task<IReadOnlyList<AgyModelDescriptor>> ListModelsAsync(CancellationToken ct)
@@ -228,7 +314,23 @@ public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
                 return _cachedModels;
             }
 
-            var discovered = await TryFetchModelsFromCliAsync(ct);
+            IReadOnlyList<AgyModelDescriptor> discovered = [];
+            if (!_pool.HasWorkers)
+            {
+                discovered = await _localTransport.ListModelsAsync(LocalWorkerOptions, ct);
+            }
+            else
+            {
+                foreach (var slot in _pool.AllSlots.Where(s => s.Options.Enabled))
+                {
+                    discovered = await _poolTransport.ListModelsAsync(slot.Options, ct);
+                    if (discovered.Count > 0)
+                    {
+                        break;
+                    }
+                }
+            }
+
             if (discovered.Count > 0)
             {
                 _cachedModels = discovered;
@@ -248,327 +350,125 @@ public sealed partial class AgyCliRunner : IAgyCliRunner, IDisposable
 
     public async Task<IReadOnlyList<AgyConversationSummary>> ListConversationsAsync(int limit, CancellationToken ct)
     {
-        var results = new List<AgyConversationSummary>();
-        try
+        if (!_pool.HasWorkers)
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            return await _localTransport.ListConversationsAsync(LocalWorkerOptions, limit, ct);
+        }
 
-            var startInfo = new ProcessStartInfo
+        var enabledSlots = _pool.AllSlots.Where(s => s.Options.Enabled).ToList();
+        var tasks = enabledSlots.Select(s => _poolTransport.ListConversationsAsync(s.Options, limit, ct));
+        var lists = await Task.WhenAll(tasks);
+
+        var merged = new List<AgyConversationSummary>();
+        for (var i = 0; i < lists.Length; i++)
+        {
+            var workerId = enabledSlots[i].Id;
+            foreach (var item in lists[i])
             {
-                FileName = _options.Value.CliPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("conversations");
-            startInfo.ArgumentList.Add("list");
-            startInfo.ArgumentList.Add("--sort");
-            startInfo.ArgumentList.Add("age");
-            startInfo.ArgumentList.Add("--limit");
-            startInfo.ArgumentList.Add(Math.Clamp(limit, 0, 200).ToString());
-
-            using var proc = Process.Start(startInfo);
-            if (proc is null) return results;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token);
-            var output = await stdoutTask;
-            _ = await stderrTask;
-
-            if (proc.ExitCode != 0) return results;
-
-            foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var match = ConversationLineRegex().Match(rawLine.TrimEnd());
-                if (!match.Success) continue;
-
-                results.Add(new AgyConversationSummary(
-                    Id: match.Groups["id"].Value,
-                    Size: match.Groups["size"].Value.Trim(),
-                    Modified: match.Groups["modified"].Value.Trim(),
-                    Status: match.Groups["status"].Value.Trim(),
-                    Title: match.Groups["title"].Value.Trim()));
+                _pool.RecordAffinity(item.Id, workerId);
+                merged.Add(item);
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to list agy conversations.");
-        }
 
-        return results;
+        return limit > 0 ? merged.Take(limit).ToList() : merged;
     }
 
     public async Task<bool> DeleteConversationAsync(string conversationId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(conversationId) || !SafeConversationIdRegex().IsMatch(conversationId))
+        if (!_pool.HasWorkers)
         {
-            return false;
+            return await _localTransport.DeleteConversationAsync(LocalWorkerOptions, conversationId, ct);
         }
 
-        try
+        var pinnedWorkerId = _pool.GetAffinedWorkerId(conversationId);
+        if (pinnedWorkerId is not null)
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-
-            var startInfo = new ProcessStartInfo
+            var pinnedSlot = _pool.GetSlotById(pinnedWorkerId);
+            if (pinnedSlot is not null)
             {
-                FileName = _options.Value.CliPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("conversations");
-            startInfo.ArgumentList.Add("clean");
-            startInfo.ArgumentList.Add("--yes");
-            startInfo.ArgumentList.Add(conversationId.Trim());
-
-            using var proc = Process.Start(startInfo);
-            if (proc is null) return false;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token);
-            await Task.WhenAll(stdoutTask, stderrTask);
-            return proc.ExitCode == 0;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to delete agy conversation {ConversationId}.", conversationId);
-            return false;
-        }
-    }
-
-    private static List<string> SaveTempImages(string workingDir, IReadOnlyList<ImageAttachment> images)
-    {
-        var saved = new List<string>();
-        var uploadDir = Path.Combine(workingDir, "_uploads");
-        Directory.CreateDirectory(uploadDir);
-
-        foreach (var img in images)
-        {
-            try
-            {
-                var rawBase64 = img.Base64Data;
-                var commaIdx = rawBase64.IndexOf(',');
-                if (rawBase64.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && commaIdx >= 0)
+                var deleted = await _poolTransport.DeleteConversationAsync(pinnedSlot.Options, conversationId, ct);
+                if (deleted)
                 {
-                    rawBase64 = rawBase64[(commaIdx + 1)..];
+                    _pool.RemoveAffinity(conversationId);
+                    return true;
                 }
-
-                var bytes = Convert.FromBase64String(rawBase64);
-                var ext = img.MimeType.ToLowerInvariant() switch
-                {
-                    "image/jpeg" or "image/jpg" => ".jpg",
-                    "image/webp" => ".webp",
-                    "image/gif" => ".gif",
-                    _ => ".png"
-                };
-
-                var filePath = Path.Combine(uploadDir, $"{Guid.NewGuid():N}{ext}");
-                File.WriteAllBytes(filePath, bytes);
-                saved.Add(filePath);
-            }
-            catch
-            {
-                // Skip invalid base64 payloads
             }
         }
 
-        return saved;
+        foreach (var slot in _pool.AllSlots.Where(s => s.Options.Enabled))
+        {
+            if (string.Equals(slot.Id, pinnedWorkerId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (await _poolTransport.DeleteConversationAsync(slot.Options, conversationId, ct))
+            {
+                _pool.RemoveAffinity(conversationId);
+                return true;
+            }
+        }
+
+        return false;
     }
-
-    [GeneratedRegex(@"^(?<id>[0-9a-fA-F\-]{8,64})\s+(?<size>\d+(?:\.\d+)?\s*(?:B|KB|MB|GB))\s+(?<modified>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(?<status>\S+)\s+(?<title>.+)$")]
-    private static partial Regex ConversationLineRegex();
-
-    [GeneratedRegex(@"^[a-zA-Z0-9\-]{8,64}$")]
-    private static partial Regex SafeConversationIdRegex();
 
     public async Task<bool> CheckHealthAsync(CancellationToken ct)
     {
-        try
+        if (!_pool.HasWorkers)
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = _options.Value.CliPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("--help");
-
-            using var proc = Process.Start(startInfo);
-            if (proc is null)
-            {
-                return false;
-            }
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token);
-            await Task.WhenAll(stdoutTask, stderrTask);
-            return proc.ExitCode == 0;
+            return await _localTransport.CheckHealthAsync(LocalWorkerOptions, ct);
         }
-        catch
+
+        var enabledSlots = _pool.AllSlots.Where(s => s.Options.Enabled).ToList();
+        if (enabledSlots.Count == 0)
         {
             return false;
         }
+
+        var checks = await Task.WhenAll(enabledSlots.Select(s => _poolTransport.CheckHealthAsync(s.Options, ct)));
+        return checks.Any(ok => ok);
     }
 
-    private async Task<List<AgyModelDescriptor>> TryFetchModelsFromCliAsync(CancellationToken ct)
+    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+        string? responseText,
+        string? conversationId,
+        string? workerId,
+        CancellationToken ct)
     {
-        var results = new List<AgyModelDescriptor>();
-        try
+        if (!_pool.HasWorkers)
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = _options.Value.CliPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("models");
-
-            using var proc = Process.Start(startInfo);
-            if (proc is null)
-            {
-                return results;
-            }
-
-            var outputTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token);
-            var output = await outputTask;
-            _ = await stderrTask;
-
-            if (proc.ExitCode != 0)
-            {
-                return results;
-            }
-
-            foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var line = rawLine.Trim();
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("Fetching", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var parts = line.Split('\t', 2, StringSplitOptions.TrimEntries);
-                var id = parts[0];
-                if (string.IsNullOrWhiteSpace(id) || id.Contains(' '))
-                {
-                    continue;
-                }
-
-                var displayName = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : id;
-                results.Add(new AgyModelDescriptor(id, displayName));
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not dynamically list models from agy CLI; falling back to config.");
+            return await _localTransport.TryReadGeneratedImageAsync(LocalWorkerOptions, responseText, conversationId, ct);
         }
 
-        return results;
+        var targetWorkerId = workerId ?? _pool.GetAffinedWorkerId(conversationId);
+        var slot = _pool.GetSlotById(targetWorkerId);
+        if (slot is null)
+        {
+            return null;
+        }
+
+        return await _poolTransport.TryReadGeneratedImageAsync(slot.Options, responseText, conversationId, ct);
     }
 
-    private static ProcessStartInfo BuildStartInfo(
-        AgyProxyOptions opts,
-        AgyRunRequest request,
-        string workingDir,
-        int timeoutSeconds)
+    private void RecordAffinityIfPresent(string? conversationId, string workerId)
     {
-        var startInfo = new ProcessStartInfo
+        if (!string.IsNullOrWhiteSpace(conversationId))
         {
-            FileName = opts.CliPath,
-            WorkingDirectory = workingDir,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            CreateNoWindow = true
+            _pool.RecordAffinity(conversationId, workerId);
+        }
+    }
+
+    private static TimeSpan GetCooldownDuration(AgyProxyOptions opts, AgyErrorKind kind) =>
+        kind switch
+        {
+            AgyErrorKind.QuotaExceeded => TimeSpan.FromSeconds(Math.Max(5, opts.QuotaCooldownSeconds)),
+            AgyErrorKind.AuthFailed => TimeSpan.FromMinutes(15),
+            _ => TimeSpan.FromSeconds(Math.Max(5, opts.ErrorCooldownSeconds))
         };
-
-        startInfo.ArgumentList.Add("--input-format");
-        startInfo.ArgumentList.Add("stream-json");
-        startInfo.ArgumentList.Add("--output-format");
-        startInfo.ArgumentList.Add("stream-json");
-        startInfo.ArgumentList.Add("--disable-slash-commands");
-
-        if (opts.UseSandboxFlag)
-        {
-            startInfo.ArgumentList.Add("--sandbox");
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.Model))
-        {
-            startInfo.ArgumentList.Add("--model");
-            startInfo.ArgumentList.Add(request.Model);
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.ConversationId))
-        {
-            startInfo.ArgumentList.Add("--conversation");
-            startInfo.ArgumentList.Add(request.ConversationId);
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.JsonSchema))
-        {
-            startInfo.ArgumentList.Add("--json-schema");
-            startInfo.ArgumentList.Add(request.JsonSchema);
-        }
-
-        startInfo.ArgumentList.Add("--print-timeout");
-        startInfo.ArgumentList.Add($"{timeoutSeconds}s");
-
-        return startInfo;
-    }
-
-    private static string EnsureSandboxWorkingDirectory(string configuredPath)
-    {
-        var fullPath = Path.IsPathRooted(configuredPath)
-            ? configuredPath
-            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, configuredPath));
-
-        Directory.CreateDirectory(fullPath);
-        return fullPath;
-    }
-
-    private static void TryKillProcess(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch
-        {
-            // Ignore race conditions when process has already exited
-        }
-    }
 
     public void Dispose()
     {
-        _concurrencyGate.Dispose();
+        _localConcurrencyGate.Dispose();
         _modelsCacheLock.Dispose();
     }
 }

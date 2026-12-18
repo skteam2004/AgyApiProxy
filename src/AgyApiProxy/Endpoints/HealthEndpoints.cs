@@ -14,14 +14,19 @@ public static class HealthEndpoints
             CancellationToken ct) =>
         {
             var cliOk = await runner.CheckHealthAsync(ct);
+            var workers = runner.GetWorkerStatuses();
             return Results.Ok(new
             {
                 status = cliOk ? "healthy" : "degraded",
+                mode = workers.Count > 0 ? "worker-pool" : "local-cli",
                 cliAvailable = cliOk,
                 defaultModel = options.Value.DefaultModel,
                 activeRequests = runner.ActiveRequests,
-                maxConcurrentRequests = options.Value.MaxConcurrentRequests,
-                authEnabled = options.Value.ApiKeys.Count > 0
+                maxConcurrentRequests = workers.Count > 0
+                    ? workers.Where(w => w.Enabled).Sum(w => w.MaxConcurrentRequests)
+                    : options.Value.MaxConcurrentRequests,
+                authEnabled = options.Value.ApiKeys.Count > 0,
+                workers
             });
         })
         .WithTags("System")

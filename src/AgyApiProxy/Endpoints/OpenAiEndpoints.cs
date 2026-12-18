@@ -233,23 +233,22 @@ public static partial class OpenAiEndpoints
                 return;
             }
 
-            var imagePath = ResolveGeneratedImagePath(result.ResponseText, result.ConversationId);
-            if (imagePath is null || !File.Exists(imagePath))
+            var imageData = await runner.TryReadGeneratedImageAsync(result.ResponseText, result.ConversationId, result.WorkerId, ct);
+            if (imageData is null)
             {
                 await WriteOpenAiErrorAsync(context, StatusCodes.Status502BadGateway,
                     "agy CLI did not return a valid generated image file.");
                 return;
             }
 
-            var bytes = await File.ReadAllBytesAsync(imagePath, ct);
+            var bytes = imageData.Bytes;
             if (returnUrl)
             {
                 var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
                 var genDir = Path.Combine(webRoot, "_generated");
                 Directory.CreateDirectory(genDir);
 
-                var ext = Path.GetExtension(imagePath);
-                if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+                var ext = string.IsNullOrWhiteSpace(imageData.FileExtension) ? ".png" : imageData.FileExtension;
                 var fileName = $"{Guid.NewGuid():N}{ext}";
                 await File.WriteAllBytesAsync(Path.Combine(genDir, fileName), bytes, ct);
 
@@ -270,49 +269,6 @@ public static partial class OpenAiEndpoints
         context.Response.ContentType = "application/json; charset=utf-8";
         await context.Response.WriteAsync(JsonSerializer.Serialize(response, JsonOptions), ct);
     }
-
-    private static string? ResolveGeneratedImagePath(string? responseText, string? conversationId)
-    {
-        if (!string.IsNullOrWhiteSpace(responseText))
-        {
-            var matches = ImageFilePathRegex().Matches(responseText);
-            for (var i = matches.Count - 1; i >= 0; i--)
-            {
-                var candidate = matches[i].Value.Trim().Trim('`', '"', '\'');
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-        }
-
-        // Fallback: inspect agy CLI brain directory for this conversation_id
-        if (!string.IsNullOrWhiteSpace(conversationId))
-        {
-            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var brainDir = Path.Combine(userProfile, ".gemini", "antigravity-cli", "brain", conversationId);
-            if (Directory.Exists(brainDir))
-            {
-                var latest = Directory.EnumerateFiles(brainDir, "*.*", SearchOption.TopDirectoryOnly)
-                    .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                                f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                                f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
-                                f.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(File.GetLastWriteTimeUtc)
-                    .FirstOrDefault();
-
-                if (latest is not null)
-                {
-                    return latest;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    [GeneratedRegex(@"(?:[a-zA-Z]:\\|/)[^\r\n""'`<>|*?\t]+\.(?:png|jpg|jpeg|webp)", RegexOptions.IgnoreCase)]
-    private static partial Regex ImageFilePathRegex();
 
     private static async Task WriteSseAsync(HttpResponse response, string data, CancellationToken ct)
     {

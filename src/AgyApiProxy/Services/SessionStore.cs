@@ -10,7 +10,8 @@ public sealed record ChatSessionRecord(
     string? AgyConversationId,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    int MessageCount);
+    int MessageCount,
+    string? WorkerId = null);
 
 public sealed class SessionStore
 {
@@ -41,7 +42,7 @@ public sealed class SessionStore
 
     public bool Delete(string sessionId) => _sessions.TryRemove(sessionId, out _);
 
-    public ChatSessionRecord? UpdateAfterTurn(string sessionId, string? agyConversationId)
+    public ChatSessionRecord? UpdateAfterTurn(string sessionId, string? agyConversationId, string? workerId = null)
     {
         return _sessions.AddOrUpdate(
             sessionId,
@@ -49,6 +50,7 @@ public sealed class SessionStore
             (_, existing) => existing with
             {
                 AgyConversationId = agyConversationId ?? existing.AgyConversationId,
+                WorkerId = workerId ?? existing.WorkerId,
                 UpdatedAt = DateTimeOffset.UtcNow,
                 MessageCount = existing.MessageCount + 1
             });

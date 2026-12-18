@@ -114,7 +114,7 @@ public static class NativeSessionEndpoints
                     return;
                 }
 
-                store.UpdateAfterTurn(sessionId, result.ConversationId);
+                store.UpdateAfterTurn(sessionId, result.ConversationId, result.WorkerId);
                 await context.Response.WriteAsJsonAsync(new NativeChatResponse(
                     result.ResponseText, model, sessionId, result.ConversationId, result.Usage), ct);
                 return;
@@ -210,6 +210,7 @@ public static class NativeSessionEndpoints
         context.Response.Headers["X-Accel-Buffering"] = "no";
 
         string? conversationId = runReq.ConversationId;
+        string? workerId = null;
 
         await foreach (var evt in runner.StreamAsync(runReq, ct))
         {
@@ -217,11 +218,15 @@ public static class NativeSessionEndpoints
             {
                 conversationId = evt.ConversationId;
             }
+            if (!string.IsNullOrEmpty(evt.WorkerId))
+            {
+                workerId = evt.WorkerId;
+            }
 
             switch (evt.Type)
             {
                 case AgyEventType.Init:
-                    await WriteEventAsync(context.Response, "init", new { sessionId, conversationId, model }, ct);
+                    await WriteEventAsync(context.Response, "init", new { sessionId, conversationId, model, workerId }, ct);
                     break;
                 case AgyEventType.TextDelta when !string.IsNullOrEmpty(evt.TextDelta):
                     await WriteEventAsync(context.Response, "delta", new { text = evt.TextDelta }, ct);
@@ -229,7 +234,7 @@ public static class NativeSessionEndpoints
                 case AgyEventType.Result:
                     if (sessionId is not null && store is not null)
                     {
-                        store.UpdateAfterTurn(sessionId, conversationId);
+                        store.UpdateAfterTurn(sessionId, conversationId, workerId);
                     }
                     await WriteEventAsync(context.Response, "done", new
                     {

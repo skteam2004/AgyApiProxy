@@ -35,6 +35,16 @@ public sealed partial class AgyProxyOptions
     public string ChatOnlySystemPrompt { get; set; } =
         "You are a helpful AI assistant. Respond with text only. Do not attempt to read/write files or execute shell commands.";
 
+    /// <summary>
+    /// Optional pool of remote/container HTTP workers (AgyWorkerAgent).
+    /// When empty, AgyApiProxy runs agy CLI locally on the host.
+    /// </summary>
+    public List<AgyWorkerOptions> Workers { get; set; } = [];
+    public int QuotaCooldownSeconds { get; set; } = 120;
+    public int ErrorCooldownSeconds { get; set; } = 30;
+    public int MaxFailoverAttempts { get; set; } = 3;
+    public bool FallbackOnPinnedWorkerQuota { get; set; } = false;
+
     public string NormalizeModelName(string? requestedModel)
     {
         if (string.IsNullOrWhiteSpace(requestedModel))
@@ -63,4 +73,13 @@ public sealed partial class AgyProxyOptions
 
     [GeneratedRegex(@"^[a-zA-Z0-9._\-]{1,128}$")]
     private static partial Regex SafeModelNameRegex();
+}
+
+public sealed class AgyWorkerOptions
+{
+    public string Id { get; set; } = string.Empty;
+    public string BaseUrl { get; set; } = string.Empty;
+    public string? ApiSecret { get; set; }
+    public int MaxConcurrentRequests { get; set; } = 2;
+    public bool Enabled { get; set; } = true;
 }

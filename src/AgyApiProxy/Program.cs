@@ -12,6 +12,14 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.Configure<AgyProxyOptions>(
     builder.Configuration.GetSection(AgyProxyOptions.SectionName));
 
+builder.Services.AddHttpClient(HttpWorkerTransport.HttpClientName, client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+});
+
+builder.Services.AddSingleton<WorkerPoolManager>();
+builder.Services.AddSingleton<LocalCliWorkerTransport>();
+builder.Services.AddSingleton<IAgyWorkerTransport, HttpWorkerTransport>();
 builder.Services.AddSingleton<IAgyCliRunner, AgyCliRunner>();
 builder.Services.AddSingleton<PromptBuilder>();
 builder.Services.AddSingleton<SessionStore>();

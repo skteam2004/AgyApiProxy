@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AgyApiProxy/AgyApiProxy.csproj" />
+    <Project Path="src/AgyWorkerAgent/AgyWorkerAgent.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AgyApiProxy.Tests/AgyApiProxy.Tests.csproj" />
+  </Folder>
+</Solution>

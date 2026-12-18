@@ -36,14 +36,16 @@ public sealed record AgyStreamEvent(
     string? Status = null,
     string? ErrorMessage = null,
     AgyTokenUsage? Usage = null,
-    string? RawJson = null);
+    string? RawJson = null,
+    string? WorkerId = null);
 
 public sealed record AgyRunResult(
     string ResponseText,
     string? ConversationId,
     string Status,
     AgyTokenUsage? Usage,
-    string? ErrorMessage = null)
+    string? ErrorMessage = null,
+    string? WorkerId = null)
 {
     public bool IsSuccess => string.Equals(Status, "SUCCESS", StringComparison.OrdinalIgnoreCase) && ErrorMessage is null;
 }
@@ -55,4 +57,17 @@ public sealed record AgyConversationSummary(
     string Size,
     string Modified,
     string Status,
-    string Title);
+    string Title,
+    string? WorkerId = null);
+
+public sealed record WorkerImageBytes(byte[] Bytes, string FileExtension);
+
+public sealed record WorkerStatusSnapshot(
+    string Id,
+    string BaseUrl,
+    bool Enabled,
+    string Status,
+    int ActiveRequests,
+    int MaxConcurrentRequests,
+    DateTimeOffset? CooldownUntil,
+    string? LastError);

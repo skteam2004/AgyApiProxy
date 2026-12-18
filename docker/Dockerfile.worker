@@ -1,0 +1,37 @@
+# Stage 1: Build AgyWorkerAgent (Minimal API)
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY src/AgyWorkerAgent/AgyWorkerAgent.csproj src/AgyWorkerAgent/
+RUN dotnet restore src/AgyWorkerAgent/AgyWorkerAgent.csproj
+
+COPY src/AgyWorkerAgent/ src/AgyWorkerAgent/
+RUN dotnet publish src/AgyWorkerAgent/AgyWorkerAgent.csproj -c Release -o /app/publish --no-restore
+
+# Stage 2: Runtime image with AgyWorkerAgent + agy CLI
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+WORKDIR /app
+
+# Install common utilities needed for agy CLI installation / HTTPS
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# TODO: Install agy CLI Linux binary here (or mount it into /usr/local/bin/agy)
+# Example if installing via script or copying a pre-downloaded Linux binary:
+# COPY docker/bin/agy /usr/local/bin/agy
+# RUN chmod +x /usr/local/bin/agy
+
+COPY --from=build /app/publish ./
+
+ENV ASPNETCORE_URLS=http://+:8080 \
+    AGY_CLI_PATH=agy \
+    AGY_WORKDIR=/workspace/sandbox-cwd \
+    AGY_USE_SANDBOX_FLAG=true
+
+RUN mkdir -p /workspace/sandbox-cwd /root/.gemini
+
+EXPOSE 8080
+
+ENTRYPOINT ["dotnet", "AgyWorkerAgent.dll"]
