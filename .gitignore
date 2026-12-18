@@ -12,4 +12,6 @@ obj/
 **/appsettings.Local.json
 **/sandbox-cwd/
 **/wwwroot/_generated/
+docker/worker-data/
+docker/.env
 *.log
