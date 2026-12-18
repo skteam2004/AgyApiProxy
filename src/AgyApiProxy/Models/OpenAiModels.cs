@@ -200,6 +200,14 @@ public sealed class OpenAiImageGenerationRequest
     [JsonPropertyName("response_format")]
     [Description("Định dạng trả về: 'b64_json' (mặc định) hoặc 'url'.")]
     public string? ResponseFormat { get; set; }
+
+    [JsonPropertyName("images")]
+    [Description("Danh sách ảnh gốc (base64) để chỉnh sửa image-to-image (tùy chọn).")]
+    public List<GeminiInlineData>? Images { get; set; }
+
+    [JsonPropertyName("source_image_url")]
+    [Description("URL ảnh nội bộ /_generated/... từ lượt tạo trước để sửa nối tiếp (tùy chọn).")]
+    public string? SourceImageUrl { get; set; }
 }
 
 public sealed record OpenAiImageGenerationResponse(

@@ -218,14 +218,46 @@ public static partial class OpenAiEndpoints
         var sizeHint = string.IsNullOrWhiteSpace(req.Size) ? "" : $" Target size/aspect ratio: {req.Size.Trim()}.";
         var qualityHint = string.IsNullOrWhiteSpace(req.Quality) ? "" : $" Quality: {req.Quality.Trim()}.";
 
+        // Collect optional reference images for image-to-image editing
+        var referenceImages = new List<ImageAttachment>();
+        if (req.Images is { Count: > 0 })
+        {
+            foreach (var img in req.Images)
+            {
+                if (!string.IsNullOrWhiteSpace(img.Data))
+                {
+                    referenceImages.Add(new ImageAttachment(img.ResolvedMimeType, img.Data.Trim()));
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(req.SourceImageUrl))
+        {
+            var localRef = await TryLoadGeneratedReferenceImageAsync(req.SourceImageUrl, env, ct);
+            if (localRef is not null)
+            {
+                referenceImages.Add(localRef);
+            }
+        }
+
+        var isEditMode = referenceImages.Count > 0;
         var dataItems = new List<OpenAiImageData>(count);
         for (var i = 0; i < count; i++)
         {
-            var agyPrompt =
-                $"Use the generate_image tool (or image-generator subagent) to generate an image matching this prompt: {req.Prompt.Trim()}.{sizeHint}{qualityHint}\n" +
-                "Reply ONLY with the exact saved image file path.";
+            var agyPrompt = isEditMode
+                ? $"Use the generate_image tool (or image-generator subagent) to EDIT the attached reference image(s) according to this instruction: {req.Prompt.Trim()}.{sizeHint}{qualityHint}\n" +
+                  "Pass the attached reference image file path(s) into the image editing/generation tool so the original subject and composition are preserved while applying the requested changes.\n" +
+                  "Reply ONLY with the exact saved output image file path."
+                : $"Use the generate_image tool (or image-generator subagent) to generate an image matching this prompt: {req.Prompt.Trim()}.{sizeHint}{qualityHint}\n" +
+                  "Reply ONLY with the exact saved image file path.";
 
-            var result = await runner.RunAsync(new AgyRunRequest(agyPrompt, model, TimeoutSeconds: Math.Max(options.Value.RequestTimeoutSeconds, 120)), ct);
+            var result = await runner.RunAsync(
+                new AgyRunRequest(
+                    agyPrompt,
+                    model,
+                    TimeoutSeconds: Math.Max(options.Value.RequestTimeoutSeconds, 120),
+                    Images: isEditMode ? referenceImages : null),
+                ct);
             if (!result.IsSuccess)
             {
                 await WriteOpenAiErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -268,6 +300,48 @@ public static partial class OpenAiEndpoints
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = "application/json; charset=utf-8";
         await context.Response.WriteAsync(JsonSerializer.Serialize(response, JsonOptions), ct);
+    }
+
+    private static async Task<ImageAttachment?> TryLoadGeneratedReferenceImageAsync(
+        string sourceImageUrl,
+        IWebHostEnvironment env,
+        CancellationToken ct)
+    {
+        var pathPart = sourceImageUrl.Trim();
+        if (Uri.TryCreate(pathPart, UriKind.Absolute, out var uri))
+        {
+            pathPart = uri.AbsolutePath;
+        }
+
+        const string prefix = "/_generated/";
+        if (!pathPart.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var fileName = Path.GetFileName(pathPart[prefix.Length..]);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return null;
+        }
+
+        var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
+        var genDir = Path.GetFullPath(Path.Combine(webRoot, "_generated"));
+        var fullPath = Path.GetFullPath(Path.Combine(genDir, fileName));
+        if (!fullPath.StartsWith(genDir, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+        {
+            return null;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(fullPath, ct);
+        var mime = Path.GetExtension(fullPath).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            _ => "image/png"
+        };
+
+        return new ImageAttachment(mime, Convert.ToBase64String(bytes));
     }
 
     private static async Task WriteSseAsync(HttpResponse response, string data, CancellationToken ct)

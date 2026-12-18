@@ -776,6 +776,41 @@
       background: var(--surface);
     }
     .gen-img-actions a:hover { border-color: var(--border-strong); color: var(--text); }
+    .gen-img-actions button {
+      color: #f9a8d4;
+      font-weight: 500;
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(236, 72, 153, 0.35);
+      background: rgba(236, 72, 153, 0.12);
+      cursor: pointer;
+    }
+    .gen-img-actions button:hover { background: rgba(236, 72, 153, 0.22); }
+    .edit-ref-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      padding: 5px 10px;
+      border-radius: 9px;
+      background: rgba(236, 72, 153, 0.1);
+      border: 1px solid rgba(236, 72, 153, 0.3);
+      font-size: 11.5px;
+      color: #fbcfe8;
+    }
+    .edit-ref-bar.show { display: flex; }
+    .edit-ref-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .edit-ref-bar img { width: 24px; height: 24px; border-radius: 5px; object-fit: cover; border: 1px solid var(--border-strong); }
+    .edit-ref-bar button {
+      background: transparent;
+      border: none;
+      color: #f9a8d4;
+      cursor: pointer;
+      font-size: 12px;
+      padding: 2px 5px;
+    }
   </style>
 </head>
 <body>
@@ -850,6 +885,13 @@
 
       <footer>
         <div class="composer-shell">
+          <div class="edit-ref-bar" id="editRefBar">
+            <span class="edit-ref-left">
+              <img id="editRefThumb" src="" alt="ref" />
+              <span>Đang sửa nối tiếp từ ảnh này (nhắn mô tả sửa hoặc bấm × để tạo ảnh mới)</span>
+            </span>
+            <button type="button" id="clearEditRefBtn" title="Bỏ ảnh gốc (tạo ảnh mới)">✕</button>
+          </div>
           <div class="attach-preview" id="attachPreview"></div>
           <div class="composer" id="composerBox">
             <input type="file" id="imageInput" accept="image/*" multiple style="display:none;" />
@@ -905,6 +947,9 @@
     const composerBox = document.getElementById('composerBox');
     const imageModeBtn = document.getElementById('imageModeBtn');
     const imageSizeSelect = document.getElementById('imageSizeSelect');
+    const editRefBar = document.getElementById('editRefBar');
+    const editRefThumb = document.getElementById('editRefThumb');
+    const clearEditRefBtn = document.getElementById('clearEditRefBtn');
     const historyBtn = document.getElementById('historyBtn');
     const historySidebar = document.getElementById('historySidebar');
     const historyListEl = document.getElementById('historyList');
@@ -944,6 +989,7 @@
     let abortController = null;
     let docsEnabled = true;
     let imageMode = false;
+    let editReferenceImageUrl = null;
 
     const isEmbedded = new URLSearchParams(window.location.search).get('embed') === '1';
     if (isEmbedded) {
@@ -1142,6 +1188,7 @@
       activeAgyConversationId = null;
       history = [];
       pendingImages = [];
+      setEditReferenceImage(null);
       renderAttachPreview();
       messagesEl.innerHTML = '';
       messagesEl.appendChild(emptyStateEl);
@@ -1201,13 +1248,36 @@
       if (!poolPopover.contains(e.target) && !poolBtn.contains(e.target)) poolPopover.classList.remove('open');
     });
 
+    function setEditReferenceImage(url) {
+      editReferenceImageUrl = url || null;
+      if (editReferenceImageUrl && imageMode) {
+        editRefThumb.src = editReferenceImageUrl;
+        editRefBar.classList.add('show');
+      } else {
+        editRefBar.classList.remove('show');
+      }
+    }
+    clearEditRefBtn.addEventListener('click', () => setEditReferenceImage(null));
+
+    window.selectImageForEdit = function(url) {
+      setImageMode(true);
+      setEditReferenceImage(url);
+      promptInput.focus();
+    };
+
     function setImageMode(enabled) {
       imageMode = enabled;
       imageModeBtn.classList.toggle('active', enabled);
       composerBox.classList.toggle('image-mode', enabled);
       imageSizeSelect.classList.toggle('show', enabled);
+      if (enabled && editReferenceImageUrl) {
+        editRefThumb.src = editReferenceImageUrl;
+        editRefBar.classList.add('show');
+      } else {
+        editRefBar.classList.remove('show');
+      }
       promptInput.placeholder = enabled
-        ? 'Mô tả ảnh muốn tạo (vd: Một chú mèo dễ thương bên cửa sổ)...'
+        ? 'Mô tả ảnh muốn tạo hoặc sửa (có thể dán ảnh gốc bằng Ctrl+V)...'
         : 'Hỏi về API, dán ảnh (Ctrl+V), hoặc gõ /image để tạo ảnh...';
     }
     imageModeBtn.addEventListener('click', () => {
@@ -1421,7 +1491,8 @@
           closeList();
           const alt = imgMatch[1] || 'Generated image';
           const url = imgMatch[2];
-          html.push(`<div class="gen-img-card"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${alt}" loading="lazy" /></a><div class="gen-img-actions"><span>${alt}</span><div style="display:flex;gap:6px;"><a href="${url}" target="_blank" rel="noopener">Mở ảnh</a><a href="${url}" download>Tải về</a></div></div></div>`);
+          const safeUrlAttr = url.replace(/'/g, '%27');
+          html.push(`<div class="gen-img-card"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${alt}" loading="lazy" /></a><div class="gen-img-actions"><span>${alt}</span><div style="display:flex;gap:6px;"><button type="button" onclick="selectImageForEdit('${safeUrlAttr}')">Sửa ảnh này</button><a href="${url}" target="_blank" rel="noopener">Mở ảnh</a><a href="${url}" download>Tải về</a></div></div></div>`);
           continue;
         }
         const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
@@ -1487,27 +1558,35 @@
       }
     }
 
-    async function generateImageInChat(promptText, model, displayModel) {
-      const botEl = appendModelMessage(`${displayModel} · Image`);
+    async function generateImageInChat(promptText, model, displayModel, attachedImgs = []) {
+      const hasEditRef = attachedImgs.length > 0 || !!editReferenceImageUrl;
+      const botEl = appendModelMessage(`${displayModel} · ${hasEditRef ? 'Image Edit' : 'Image'}`);
       const bodyEl = botEl.querySelector('.msg-body');
       const metaEl = botEl.querySelector('.meta');
 
       abortController = new AbortController();
       sendBtn.style.display = 'none';
       stopBtn.style.display = 'inline-flex';
-      updateStatus('Đang tạo ảnh (có thể mất 15–45 giây)...');
+      updateStatus(hasEditRef ? 'Đang sửa ảnh (có thể mất 15–45 giây)...' : 'Đang tạo ảnh (có thể mất 15–45 giây)...');
 
       try {
+        const reqBody = {
+          prompt: promptText,
+          model,
+          n: 1,
+          size: imageSizeSelect.value || '1:1',
+          response_format: 'url'
+        };
+        if (attachedImgs.length > 0) {
+          reqBody.images = attachedImgs.map(i => ({ mimeType: i.mimeType, data: i.data }));
+        } else if (editReferenceImageUrl) {
+          reqBody.source_image_url = editReferenceImageUrl;
+        }
+
         const res = await fetch('/v1/images/generations', {
           method: 'POST',
           headers: buildHeaders(),
-          body: JSON.stringify({
-            prompt: promptText,
-            model,
-            n: 1,
-            size: imageSizeSelect.value || '1:1',
-            response_format: 'url'
-          }),
+          body: JSON.stringify(reqBody),
           signal: abortController.signal
         });
 
@@ -1532,6 +1611,10 @@
         metaEl.textContent = imageSizeSelect.value || '1:1';
         chatScroll.scrollTop = chatScroll.scrollHeight;
 
+        if (item.url) {
+          setEditReferenceImage(item.url);
+        }
+
         history.push({ role: 'model', text: mdReply });
         saveCurrentLocalTurn();
         refreshPoolStatus();
@@ -1541,7 +1624,7 @@
           updateStatus('Đã dừng');
         } else {
           bodyEl.innerHTML = `<p style="color:var(--danger);">${escapeHtml(err.message)}</p>`;
-          updateStatus('Tạo ảnh thất bại');
+          updateStatus('Tạo/sửa ảnh thất bại');
         }
       } finally {
         abortController = null;
@@ -1568,11 +1651,11 @@
       const model = modelSelect.value || 'gemini-4-hydrogen-medium';
       const displayModel = modelSelect.options[modelSelect.selectedIndex]?.textContent || model;
 
-      // Support /image or /img command or active Image Mode toggle
+      // Support /image or /img command or active Image Mode toggle (including image-to-image with pasted images or previous generated image)
       const slashImg = text.match(/^\/(?:image|img)\s+([\s\S]+)$/i);
-      if (slashImg || (imageMode && imgsToSend.length === 0 && text)) {
+      if (slashImg || (imageMode && text)) {
         const imgPrompt = slashImg ? slashImg[1].trim() : text;
-        await generateImageInChat(imgPrompt, model, displayModel);
+        await generateImageInChat(imgPrompt, model, displayModel, imgsToSend);
         return;
       }
 
