@@ -11,6 +11,7 @@ public sealed class WorkerSlot : IDisposable
     private int _activeRequests;
     private DateTimeOffset? _cooldownUntil;
     private string? _lastError;
+    private AgyErrorKind _lastErrorKind = AgyErrorKind.None;
 
     public WorkerSlot(AgyWorkerOptions options)
     {
@@ -60,15 +61,27 @@ public sealed class WorkerSlot : IDisposable
         }
     }
 
+    public AgyErrorKind LastErrorKind
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _lastErrorKind;
+            }
+        }
+    }
+
     public void IncrementActive() => Interlocked.Increment(ref _activeRequests);
     public void DecrementActive() => Interlocked.Decrement(ref _activeRequests);
 
-    public void MarkCooldown(TimeSpan duration, string reason, DateTimeOffset now)
+    public void MarkCooldown(TimeSpan duration, string reason, DateTimeOffset now, AgyErrorKind errorKind = AgyErrorKind.QuotaExceeded)
     {
         lock (_stateLock)
         {
             _cooldownUntil = now.Add(duration);
             _lastError = reason;
+            _lastErrorKind = errorKind;
         }
     }
 
@@ -78,6 +91,7 @@ public sealed class WorkerSlot : IDisposable
         {
             _cooldownUntil = null;
             _lastError = null;
+            _lastErrorKind = AgyErrorKind.None;
         }
     }
 
@@ -227,6 +241,17 @@ public sealed class WorkerPoolManager : IDisposable
             return new WorkerSelectionResult(selected, IsPinnedConversation: false, DroppedConversationPin: false, ErrorMessage: null);
         }
 
+        // 3. No healthy worker left: immediately probe workers in TransportUnavailable cooldown
+        // so freshly restarted Docker containers recover on the very first message instead of waiting 30s.
+        var transportProbe = PickEarliestTransportCooldownSlot(excludedWorkerIds, now);
+        if (transportProbe is not null)
+        {
+            var droppedPin = !string.IsNullOrWhiteSpace(conversationId) &&
+                             _conversationAffinity.TryGetValue(conversationId, out var prevOwner) &&
+                             !string.Equals(prevOwner, transportProbe.Id, StringComparison.OrdinalIgnoreCase);
+            return new WorkerSelectionResult(transportProbe, IsPinnedConversation: false, DroppedConversationPin: droppedPin, ErrorMessage: null);
+        }
+
         var earliestCooldown = _slots
             .Where(s => s.Options.Enabled && s.CooldownUntil is not null)
             .Select(s => s.CooldownUntil!.Value)
@@ -240,11 +265,11 @@ public sealed class WorkerPoolManager : IDisposable
         return new WorkerSelectionResult(null, IsPinnedConversation: false, DroppedConversationPin: false, ErrorMessage: errMsg);
     }
 
-    public void MarkCooldown(string workerId, TimeSpan duration, string reason)
+    public void MarkCooldown(string workerId, TimeSpan duration, string reason, AgyErrorKind errorKind = AgyErrorKind.QuotaExceeded)
     {
         if (_slotsById.TryGetValue(workerId, out var slot))
         {
-            slot.MarkCooldown(duration, reason, _timeProvider.GetUtcNow());
+            slot.MarkCooldown(duration, reason, _timeProvider.GetUtcNow(), errorKind);
         }
     }
 
@@ -297,6 +322,17 @@ public sealed class WorkerPoolManager : IDisposable
         }
 
         return best;
+    }
+
+    private WorkerSlot? PickEarliestTransportCooldownSlot(IReadOnlySet<string> excludedWorkerIds, DateTimeOffset now)
+    {
+        return _slots
+            .Where(s => s.Options.Enabled &&
+                        !excludedWorkerIds.Contains(s.Id) &&
+                        s.IsInCooldown(now) &&
+                        s.LastErrorKind == AgyErrorKind.TransportUnavailable)
+            .OrderBy(s => s.CooldownUntil ?? DateTimeOffset.MaxValue)
+            .FirstOrDefault();
     }
 
     public void Dispose()

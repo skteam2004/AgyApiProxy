@@ -77,9 +77,10 @@ public sealed class WorkerPoolFailoverTests
         });
 
         var pool = new WorkerPoolManager(opts);
+        var history = new ConversationHistoryStore(opts, NullLogger<ConversationHistoryStore>.Instance, enableDiskPersistence: false);
         var localTransport = new LocalCliWorkerTransport(opts, NullLogger<LocalCliWorkerTransport>.Instance);
         var fakeTransport = new FakeWorkerTransport();
-        var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, NullLogger<AgyCliRunner>.Instance);
+        var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, history, NullLogger<AgyCliRunner>.Instance);
         return (runner, pool, fakeTransport);
     }
 
@@ -280,13 +281,109 @@ public sealed class WorkerPoolFailoverTests
         });
 
         using var pool = new WorkerPoolManager(opts);
+        var history = new ConversationHistoryStore(opts, NullLogger<ConversationHistoryStore>.Instance, enableDiskPersistence: false);
         var localTransport = new LocalCliWorkerTransport(opts, NullLogger<LocalCliWorkerTransport>.Instance);
         var fakeTransport = new FakeWorkerTransport();
-        using var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, NullLogger<AgyCliRunner>.Instance);
+        using var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, history, NullLogger<AgyCliRunner>.Instance);
 
         Assert.True(pool.HasWorkers);
         Assert.Empty(runner.GetWorkerStatuses());
         Assert.Empty(fakeTransport.Calls);
+    }
+
+    [Fact]
+    public async Task StreamAsync_RehydratesConversationHistoryAcrossMultiHopFailover()
+    {
+        var (runner, pool, transport) = CreatePoolRunner(fallbackOnPinnedQuota: true, workerCount: 3);
+        using var _ = runner;
+        using var __ = pool;
+
+        var deadWorkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        transport.StreamHandler = (worker, req) =>
+        {
+            if (deadWorkers.Contains(worker.Id))
+            {
+                return [new AgyStreamEvent(AgyEventType.Error, ErrorMessage: $"Worker HTTP error ({worker.Id}): No connection could be made because the target machine actively refused it.")];
+            }
+
+            var convId = req.ConversationId ?? $"conv-{worker.Id}";
+            var reply = $"Reply from {worker.Id} for '{req.Prompt.Split('\n').Last()}'";
+            return
+            [
+                new AgyStreamEvent(AgyEventType.Init, ConversationId: convId),
+                new AgyStreamEvent(AgyEventType.TextDelta, ConversationId: convId, TextDelta: reply),
+                new AgyStreamEvent(AgyEventType.Result, ConversationId: convId, FullResponse: reply, Status: "SUCCESS")
+            ];
+        };
+
+        // Turn 1: lands on worker A
+        var turn1 = await runner.RunAsync(new AgyRunRequest("Minh ten la Phu", "gemini-4-hydrogen-medium"), CancellationToken.None);
+        Assert.True(turn1.IsSuccess);
+        var workerA = turn1.WorkerId!;
+        var convA = turn1.ConversationId!;
+
+        // Stop worker A -> Turn 2 must fail over to worker B WITH Turn 1 history re-hydrated
+        deadWorkers.Add(workerA);
+        var turn2 = await runner.RunAsync(new AgyRunRequest("Minh thich lap trinh C#", "gemini-4-hydrogen-medium", ConversationId: convA), CancellationToken.None);
+        Assert.True(turn2.IsSuccess);
+        var workerB = turn2.WorkerId!;
+        var convB = turn2.ConversationId!;
+        Assert.NotEqual(workerA, workerB);
+
+        var workerBCall = transport.Calls.Last(c => c.WorkerId == workerB);
+        Assert.Null(workerBCall.Request.ConversationId);
+        Assert.Contains("Minh ten la Phu", workerBCall.Request.Prompt);
+        Assert.Contains($"Reply from {workerA}", workerBCall.Request.Prompt);
+        Assert.Contains("Minh thich lap trinh C#", workerBCall.Request.Prompt);
+
+        // Stop worker B -> Turn 3 must fail over to worker C WITH BOTH Turn 1 and Turn 2 history re-hydrated
+        deadWorkers.Add(workerB);
+        var turn3 = await runner.RunAsync(new AgyRunRequest("Nhac lai ten minh va ngon ngu minh thich", "gemini-4-hydrogen-medium", ConversationId: convB), CancellationToken.None);
+        Assert.True(turn3.IsSuccess);
+        var workerC = turn3.WorkerId!;
+        Assert.NotEqual(workerA, workerC);
+        Assert.NotEqual(workerB, workerC);
+
+        var workerCCall = transport.Calls.Last(c => c.WorkerId == workerC);
+        Assert.Null(workerCCall.Request.ConversationId);
+        Assert.Contains("Minh ten la Phu", workerCCall.Request.Prompt);
+        Assert.Contains("Minh thich lap trinh C#", workerCCall.Request.Prompt);
+        Assert.Contains("Nhac lai ten minh va ngon ngu minh thich", workerCCall.Request.Prompt);
+    }
+
+    [Fact]
+    public async Task StreamAsync_ProbesTransportCooldownWorkerImmediatelyWhenNoHealthyWorkersLeft()
+    {
+        var (runner, pool, transport) = CreatePoolRunner(fallbackOnPinnedQuota: true, workerCount: 2);
+        using var _ = runner;
+        using var __ = pool;
+
+        // Simulate acc1 was previously down (in 30s TransportUnavailable cooldown),
+        // then user restarted acc1 and stopped acc2.
+        pool.MarkCooldown("acc1", TimeSpan.FromSeconds(30), "Connection refused", AgyErrorKind.TransportUnavailable);
+
+        transport.StreamHandler = (worker, _) =>
+        {
+            if (worker.Id == "acc2")
+            {
+                return [new AgyStreamEvent(AgyEventType.Error, ErrorMessage: "Worker HTTP error (acc2): No connection could be made because the target machine actively refused it.")];
+            }
+
+            return
+            [
+                new AgyStreamEvent(AgyEventType.Init, ConversationId: "conv-recovered"),
+                new AgyStreamEvent(AgyEventType.TextDelta, ConversationId: "conv-recovered", TextDelta: "Recovered immediately!"),
+                new AgyStreamEvent(AgyEventType.Result, ConversationId: "conv-recovered", FullResponse: "Recovered immediately!", Status: "SUCCESS")
+            ];
+        };
+
+        var result = await runner.RunAsync(new AgyRunRequest("Ping", "gemini-4-hydrogen-medium"), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("acc1", result.WorkerId);
+        Assert.Equal("Recovered immediately!", result.ResponseText);
+        Assert.Equal("healthy", runner.GetWorkerStatuses().Single(s => s.Id == "acc1").Status);
     }
 
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

@@ -19,6 +19,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
     private readonly WorkerPoolManager _pool;
     private readonly LocalCliWorkerTransport _localTransport;
     private readonly IAgyWorkerTransport _poolTransport;
+    private readonly ConversationHistoryStore _history;
     private readonly ILogger<AgyCliRunner> _logger;
     private readonly SemaphoreSlim _localConcurrencyGate;
     private readonly SemaphoreSlim _modelsCacheLock = new(1, 1);
@@ -32,12 +33,14 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         WorkerPoolManager pool,
         LocalCliWorkerTransport localTransport,
         IAgyWorkerTransport poolTransport,
+        ConversationHistoryStore history,
         ILogger<AgyCliRunner> logger)
     {
         _options = options;
         _pool = pool;
         _localTransport = localTransport;
         _poolTransport = poolTransport;
+        _history = history;
         _logger = logger;
         var maxConcurrent = Math.Max(1, options.Value.MaxConcurrentRequests);
         _localConcurrencyGate = new SemaphoreSlim(maxConcurrent, maxConcurrent);
@@ -120,9 +123,15 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             }
 
             var slot = selection.Slot;
-            var attemptRequest = selection.DroppedConversationPin
-                ? request with { ConversationId = null }
-                : request;
+            var attemptRequest = request;
+            if (selection.DroppedConversationPin)
+            {
+                var rehydratedPrompt = _history.BuildRehydratedPrompt(request.ConversationId, request.Prompt);
+                attemptRequest = request with { ConversationId = null, Prompt = rehydratedPrompt };
+                _logger.LogInformation(
+                    "Failover re-hydrating conversation '{OldConversationId}' onto worker '{WorkerId}'.",
+                    request.ConversationId, slot.Id);
+            }
 
             var acquired = await slot.ConcurrencyGate.WaitAsync(TimeSpan.FromSeconds(15), effectiveCt);
             if (!acquired)
@@ -135,6 +144,10 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
             slot.IncrementActive();
             var shouldRetry = false;
+            var assistantText = new StringBuilder();
+            string? resolvedConversationId = attemptRequest.ConversationId;
+            string? fullResponse = null;
+            var succeeded = false;
 
             try
             {
@@ -159,7 +172,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                             if (AgyErrorClassifier.IsRetryable(errKind))
                             {
                                 var cooldown = GetCooldownDuration(opts, errKind);
-                                _pool.MarkCooldown(slot.Id, cooldown, errMsg);
+                                _pool.MarkCooldown(slot.Id, cooldown, errMsg, errKind);
                                 excludedWorkers.Add(slot.Id);
                                 lastError = errMsg;
 
@@ -193,16 +206,21 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                         if (isContentEvent)
                         {
                             hasFlushedContent = true;
+                            succeeded = true;
                             _pool.MarkHealthy(slot.Id);
 
                             foreach (var buffered in preContentBuffer)
                             {
-                                RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                                if (!string.IsNullOrEmpty(buffered.ConversationId))
+                                {
+                                    resolvedConversationId = buffered.ConversationId;
+                                    RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                                }
                                 yield return buffered;
                             }
                             preContentBuffer.Clear();
 
-                            RecordAffinityIfPresent(evt.ConversationId, slot.Id);
+                            TrackEventForHistory(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
                             yield return evt;
                         }
                         else
@@ -212,7 +230,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                     }
                     else
                     {
-                        RecordAffinityIfPresent(evt.ConversationId, slot.Id);
+                        TrackEventForHistory(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
                         yield return evt;
                     }
                 }
@@ -223,9 +241,21 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                     {
                         foreach (var buffered in preContentBuffer)
                         {
-                            RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                            if (!string.IsNullOrEmpty(buffered.ConversationId))
+                            {
+                                resolvedConversationId = buffered.ConversationId;
+                                RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                            }
                             yield return buffered;
                         }
+                    }
+
+                    if (succeeded)
+                    {
+                        var finalAssistantReply = !string.IsNullOrEmpty(fullResponse)
+                            ? fullResponse
+                            : assistantText.ToString();
+                        _history.RecordTurn(request.ConversationId, resolvedConversationId, request.Prompt, finalAssistantReply);
                     }
 
                     yield break;
@@ -358,7 +388,10 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             return await _localTransport.ListConversationsAsync(LocalWorkerOptions, limit, ct);
         }
 
-        var enabledSlots = _pool.AllSlots.Where(s => s.Options.Enabled).ToList();
+        var now = DateTimeOffset.UtcNow;
+        var enabledSlots = _pool.AllSlots
+            .Where(s => s.Options.Enabled && !s.IsInCooldown(now))
+            .ToList();
         var tasks = enabledSlots.Select(s => _poolTransport.ListConversationsAsync(s.Options, limit, ct));
         var lists = await Task.WhenAll(tasks);
 
@@ -393,6 +426,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                 if (deleted)
                 {
                     _pool.RemoveAffinity(conversationId);
+                    _history.Remove(conversationId);
                     return true;
                 }
             }
@@ -408,6 +442,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             if (await _poolTransport.DeleteConversationAsync(slot.Options, conversationId, ct))
             {
                 _pool.RemoveAffinity(conversationId);
+                _history.Remove(conversationId);
                 return true;
             }
         }
@@ -451,6 +486,29 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         }
 
         return await _poolTransport.TryReadGeneratedImageAsync(slot.Options, responseText, conversationId, ct);
+    }
+
+    private void TrackEventForHistory(
+        AgyStreamEvent evt,
+        string workerId,
+        ref string? resolvedConversationId,
+        ref string? fullResponse,
+        StringBuilder assistantText)
+    {
+        if (!string.IsNullOrEmpty(evt.ConversationId))
+        {
+            resolvedConversationId = evt.ConversationId;
+            RecordAffinityIfPresent(evt.ConversationId, workerId);
+        }
+
+        if (evt.Type == AgyEventType.TextDelta && !string.IsNullOrEmpty(evt.TextDelta))
+        {
+            assistantText.Append(evt.TextDelta);
+        }
+        else if (evt.Type == AgyEventType.Result && !string.IsNullOrEmpty(evt.FullResponse))
+        {
+            fullResponse = evt.FullResponse;
+        }
     }
 
     private void RecordAffinityIfPresent(string? conversationId, string workerId)

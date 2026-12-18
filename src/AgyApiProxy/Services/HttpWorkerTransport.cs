@@ -58,7 +58,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to connect to worker '{WorkerId}' at {BaseUrl}.", worker.Id, worker.BaseUrl);
+            _logger.LogWarning("Worker '{WorkerId}' unreachable at {BaseUrl}: {Message}", worker.Id, worker.BaseUrl, ex.Message);
             transportError = $"Worker HTTP error ({worker.Id}): {ex.Message}";
         }
 
@@ -192,7 +192,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to list conversations from worker '{WorkerId}'.", worker.Id);
+            _logger.LogWarning("Skipping conversation list from unreachable worker '{WorkerId}': {Message}", worker.Id, ex.Message);
             return [];
         }
     }

@@ -18,6 +18,7 @@ builder.Services.AddHttpClient(HttpWorkerTransport.HttpClientName, client =>
 });
 
 builder.Services.AddSingleton<WorkerPoolManager>();
+builder.Services.AddSingleton<ConversationHistoryStore>();
 builder.Services.AddSingleton<LocalCliWorkerTransport>();
 builder.Services.AddSingleton<IAgyWorkerTransport, HttpWorkerTransport>();
 builder.Services.AddSingleton<IAgyCliRunner, AgyCliRunner>();
