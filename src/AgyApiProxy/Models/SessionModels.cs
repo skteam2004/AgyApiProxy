@@ -16,7 +16,7 @@ public sealed record CreateSessionRequest(
     [property: Description("Hướng dẫn hệ thống cố định cho toàn bộ phiên (tùy chọn).")]
     string? SystemInstruction = null);
 
-public sealed record NativeChatRequest(
+public sealed record SessionChatRequest(
     [property: JsonPropertyName("message")]
     [property: Description("Nội dung tin nhắn gửi tới AI (bắt buộc).")]
     string Message,
@@ -41,7 +41,7 @@ public sealed record NativeChatRequest(
     [property: Description("true: trả về luồng SSE (event: init/delta/done); false: trả về JSON.")]
     bool Stream = false);
 
-public sealed record NativeChatResponse(
+public sealed record SessionChatResponse(
     [property: JsonPropertyName("response")]
     [property: Description("Nội dung câu trả lời từ AI.")]
     string Response,

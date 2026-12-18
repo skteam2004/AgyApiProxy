@@ -9,14 +9,14 @@ using Microsoft.Extensions.Options;
 
 namespace AgyApiProxy.Services;
 
-public sealed partial class LocalCliWorkerTransport : IAgyWorkerTransport
+public sealed partial class LocalWorkerTransport : IWorkerTransport
 {
     public const string LocalWorkerId = "local";
 
     private readonly IOptions<AgyProxyOptions> _options;
-    private readonly ILogger<LocalCliWorkerTransport> _logger;
+    private readonly ILogger<LocalWorkerTransport> _logger;
 
-    public LocalCliWorkerTransport(IOptions<AgyProxyOptions> options, ILogger<LocalCliWorkerTransport> logger)
+    public LocalWorkerTransport(IOptions<AgyProxyOptions> options, ILogger<LocalWorkerTransport> logger)
     {
         _options = options;
         _logger = logger;
@@ -322,7 +322,7 @@ public sealed partial class LocalCliWorkerTransport : IAgyWorkerTransport
         }
     }
 
-    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+    public async Task<GeneratedImageData?> GetGeneratedImageAsync(
         AgyWorkerOptions worker,
         string? responseText,
         string? conversationId,
@@ -337,7 +337,7 @@ public sealed partial class LocalCliWorkerTransport : IAgyWorkerTransport
         var bytes = await File.ReadAllBytesAsync(imagePath, ct);
         var ext = Path.GetExtension(imagePath);
         if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
-        return new WorkerImageBytes(bytes, ext);
+        return new GeneratedImageData(bytes, ext);
     }
 
     internal static string? ExtractImagePathFromResponse(string? responseText)

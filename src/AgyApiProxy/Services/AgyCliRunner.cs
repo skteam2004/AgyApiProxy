@@ -6,19 +6,36 @@ using Microsoft.Extensions.Options;
 
 namespace AgyApiProxy.Services;
 
+public interface IAgyCliRunner
+{
+    int ActiveRequests { get; }
+    IAsyncEnumerable<AgyStreamEvent> StreamAsync(AgyRunRequest request, CancellationToken ct);
+    Task<AgyRunResult> RunAsync(AgyRunRequest request, CancellationToken ct);
+    Task<IReadOnlyList<AgyModelDescriptor>> ListModelsAsync(CancellationToken ct);
+    Task<IReadOnlyList<AgyConversationSummary>> ListConversationsAsync(int limit, CancellationToken ct);
+    Task<bool> DeleteConversationAsync(string conversationId, CancellationToken ct);
+    Task<bool> CheckHealthAsync(CancellationToken ct);
+    Task<GeneratedImageData?> GetGeneratedImageAsync(
+        string? responseText,
+        string? conversationId,
+        string? workerId,
+        CancellationToken ct) => Task.FromResult<GeneratedImageData?>(null);
+    IReadOnlyList<WorkerStatusSnapshot> GetWorkerStatuses() => [];
+}
+
 public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 {
     private static readonly AgyWorkerOptions LocalWorkerOptions = new()
     {
-        Id = LocalCliWorkerTransport.LocalWorkerId,
+        Id = LocalWorkerTransport.LocalWorkerId,
         BaseUrl = "local://agy",
         Enabled = true
     };
 
     private readonly IOptions<AgyProxyOptions> _options;
     private readonly WorkerPoolManager _pool;
-    private readonly LocalCliWorkerTransport _localTransport;
-    private readonly IAgyWorkerTransport _poolTransport;
+    private readonly LocalWorkerTransport _localTransport;
+    private readonly IWorkerTransport _poolTransport;
     private readonly ConversationHistoryStore _history;
     private readonly ILogger<AgyCliRunner> _logger;
     private readonly SemaphoreSlim _localConcurrencyGate;
@@ -31,8 +48,8 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
     public AgyCliRunner(
         IOptions<AgyProxyOptions> options,
         WorkerPoolManager pool,
-        LocalCliWorkerTransport localTransport,
-        IAgyWorkerTransport poolTransport,
+        LocalWorkerTransport localTransport,
+        IWorkerTransport poolTransport,
         ConversationHistoryStore history,
         ILogger<AgyCliRunner> logger)
     {
@@ -220,13 +237,13 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                                 if (!string.IsNullOrEmpty(buffered.ConversationId))
                                 {
                                     resolvedConversationId = buffered.ConversationId;
-                                    RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                                    BindConversationIfPresent(buffered.ConversationId, slot.Id);
                                 }
                                 yield return buffered;
                             }
                             preContentBuffer.Clear();
 
-                            TrackEventForHistory(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
+                            CaptureStreamEvent(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
                             yield return evt;
                         }
                         else
@@ -236,7 +253,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                     }
                     else
                     {
-                        TrackEventForHistory(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
+                        CaptureStreamEvent(evt, slot.Id, ref resolvedConversationId, ref fullResponse, assistantText);
                         yield return evt;
                     }
                 }
@@ -250,7 +267,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                             if (!string.IsNullOrEmpty(buffered.ConversationId))
                             {
                                 resolvedConversationId = buffered.ConversationId;
-                                RecordAffinityIfPresent(buffered.ConversationId, slot.Id);
+                                BindConversationIfPresent(buffered.ConversationId, slot.Id);
                             }
                             yield return buffered;
                         }
@@ -407,7 +424,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             var workerId = enabledSlots[i].Id;
             foreach (var item in lists[i])
             {
-                _pool.RecordAffinity(item.Id, workerId);
+                _pool.BindConversation(item.Id, workerId);
                 merged.Add(item);
             }
         }
@@ -422,7 +439,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             return await _localTransport.DeleteConversationAsync(LocalWorkerOptions, conversationId, ct);
         }
 
-        var pinnedWorkerId = _pool.GetAffinedWorkerId(conversationId);
+        var pinnedWorkerId = _pool.GetWorkerIdForConversation(conversationId);
         if (pinnedWorkerId is not null)
         {
             var pinnedSlot = _pool.GetSlotById(pinnedWorkerId);
@@ -431,7 +448,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
                 var deleted = await _poolTransport.DeleteConversationAsync(pinnedSlot.Options, conversationId, ct);
                 if (deleted)
                 {
-                    _pool.RemoveAffinity(conversationId);
+                    _pool.UnbindConversation(conversationId);
                     _history.Remove(conversationId);
                     return true;
                 }
@@ -447,7 +464,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
             if (await _poolTransport.DeleteConversationAsync(slot.Options, conversationId, ct))
             {
-                _pool.RemoveAffinity(conversationId);
+                _pool.UnbindConversation(conversationId);
                 _history.Remove(conversationId);
                 return true;
             }
@@ -473,7 +490,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         return checks.Any(ok => ok);
     }
 
-    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+    public async Task<GeneratedImageData?> GetGeneratedImageAsync(
         string? responseText,
         string? conversationId,
         string? workerId,
@@ -481,20 +498,20 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
     {
         if (!IsWorkerPoolActive)
         {
-            return await _localTransport.TryReadGeneratedImageAsync(LocalWorkerOptions, responseText, conversationId, ct);
+            return await _localTransport.GetGeneratedImageAsync(LocalWorkerOptions, responseText, conversationId, ct);
         }
 
-        var targetWorkerId = workerId ?? _pool.GetAffinedWorkerId(conversationId);
+        var targetWorkerId = workerId ?? _pool.GetWorkerIdForConversation(conversationId);
         var slot = _pool.GetSlotById(targetWorkerId);
         if (slot is null)
         {
             return null;
         }
 
-        return await _poolTransport.TryReadGeneratedImageAsync(slot.Options, responseText, conversationId, ct);
+        return await _poolTransport.GetGeneratedImageAsync(slot.Options, responseText, conversationId, ct);
     }
 
-    private void TrackEventForHistory(
+    private void CaptureStreamEvent(
         AgyStreamEvent evt,
         string workerId,
         ref string? resolvedConversationId,
@@ -504,7 +521,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         if (!string.IsNullOrEmpty(evt.ConversationId))
         {
             resolvedConversationId = evt.ConversationId;
-            RecordAffinityIfPresent(evt.ConversationId, workerId);
+            BindConversationIfPresent(evt.ConversationId, workerId);
         }
 
         if (evt.Type == AgyEventType.TextDelta && !string.IsNullOrEmpty(evt.TextDelta))
@@ -517,11 +534,11 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         }
     }
 
-    private void RecordAffinityIfPresent(string? conversationId, string workerId)
+    private void BindConversationIfPresent(string? conversationId, string workerId)
     {
         if (!string.IsNullOrWhiteSpace(conversationId))
         {
-            _pool.RecordAffinity(conversationId, workerId);
+            _pool.BindConversation(conversationId, workerId);
         }
     }
 

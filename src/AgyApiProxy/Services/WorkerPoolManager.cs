@@ -178,12 +178,12 @@ public sealed class WorkerPoolManager : IDisposable
             ? slot
             : null;
 
-    public string? GetAffinedWorkerId(string? conversationId) =>
+    public string? GetWorkerIdForConversation(string? conversationId) =>
         !string.IsNullOrWhiteSpace(conversationId) && _conversationAffinity.TryGetValue(conversationId, out var workerId)
             ? workerId
             : null;
 
-    public void RecordAffinity(string? conversationId, string workerId)
+    public void BindConversation(string? conversationId, string workerId)
     {
         if (!string.IsNullOrWhiteSpace(conversationId) && !string.IsNullOrWhiteSpace(workerId))
         {
@@ -191,7 +191,7 @@ public sealed class WorkerPoolManager : IDisposable
         }
     }
 
-    public void RemoveAffinity(string? conversationId)
+    public void UnbindConversation(string? conversationId)
     {
         if (!string.IsNullOrWhiteSpace(conversationId))
         {
@@ -227,7 +227,7 @@ public sealed class WorkerPoolManager : IDisposable
             }
 
             // Fallback allowed: pick another healthy worker and drop the old conversation pin
-            var fallback = PickLeastBusyRoundRobin(excludedWorkerIds, now);
+            var fallback = SelectLeastBusyWorker(excludedWorkerIds, now);
             if (fallback is not null)
             {
                 return new WorkerSelectionResult(fallback, IsPinnedConversation: false, DroppedConversationPin: true, ErrorMessage: null);
@@ -235,7 +235,7 @@ public sealed class WorkerPoolManager : IDisposable
         }
 
         // 2. Normal least-busy + round-robin selection
-        var selected = PickLeastBusyRoundRobin(excludedWorkerIds, now);
+        var selected = SelectLeastBusyWorker(excludedWorkerIds, now);
         if (selected is not null)
         {
             return new WorkerSelectionResult(selected, IsPinnedConversation: false, DroppedConversationPin: false, ErrorMessage: null);
@@ -243,7 +243,7 @@ public sealed class WorkerPoolManager : IDisposable
 
         // 3. No healthy worker left: immediately probe workers in TransportUnavailable cooldown
         // so freshly restarted Docker containers recover on the very first message instead of waiting 30s.
-        var transportProbe = PickEarliestTransportCooldownSlot(excludedWorkerIds, now);
+        var transportProbe = SelectEarliestRecoverableWorker(excludedWorkerIds, now);
         if (transportProbe is not null)
         {
             var droppedPin = !string.IsNullOrWhiteSpace(conversationId) &&
@@ -287,7 +287,7 @@ public sealed class WorkerPoolManager : IDisposable
         return _slots.Select(s => s.ToSnapshot(now)).ToList();
     }
 
-    private WorkerSlot? PickLeastBusyRoundRobin(IReadOnlySet<string> excludedWorkerIds, DateTimeOffset now)
+    private WorkerSlot? SelectLeastBusyWorker(IReadOnlySet<string> excludedWorkerIds, DateTimeOffset now)
     {
         var candidates = new List<WorkerSlot>(_slots.Count);
         foreach (var slot in _slots)
@@ -324,7 +324,7 @@ public sealed class WorkerPoolManager : IDisposable
         return best;
     }
 
-    private WorkerSlot? PickEarliestTransportCooldownSlot(IReadOnlySet<string> excludedWorkerIds, DateTimeOffset now)
+    private WorkerSlot? SelectEarliestRecoverableWorker(IReadOnlySet<string> excludedWorkerIds, DateTimeOffset now)
     {
         return _slots
             .Where(s => s.Options.Enabled &&

@@ -7,7 +7,26 @@ using AgyApiProxy.Options;
 
 namespace AgyApiProxy.Services;
 
-public sealed class HttpWorkerTransport : IAgyWorkerTransport
+public interface IWorkerTransport
+{
+    IAsyncEnumerable<AgyStreamEvent> StreamAsync(
+        AgyWorkerOptions worker,
+        AgyRunRequest request,
+        int timeoutSeconds,
+        CancellationToken ct);
+
+    Task<bool> CheckHealthAsync(AgyWorkerOptions worker, CancellationToken ct);
+    Task<IReadOnlyList<AgyModelDescriptor>> ListModelsAsync(AgyWorkerOptions worker, CancellationToken ct);
+    Task<IReadOnlyList<AgyConversationSummary>> ListConversationsAsync(AgyWorkerOptions worker, int limit, CancellationToken ct);
+    Task<bool> DeleteConversationAsync(AgyWorkerOptions worker, string conversationId, CancellationToken ct);
+    Task<GeneratedImageData?> GetGeneratedImageAsync(
+        AgyWorkerOptions worker,
+        string? responseText,
+        string? conversationId,
+        CancellationToken ct);
+}
+
+public sealed class HttpWorkerTransport : IWorkerTransport
 {
     public const string HttpClientName = "AgyWorker";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -218,7 +237,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
         }
     }
 
-    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+    public async Task<GeneratedImageData?> GetGeneratedImageAsync(
         AgyWorkerOptions worker,
         string? responseText,
         string? conversationId,
@@ -234,7 +253,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
 
-            var extractedPath = LocalCliWorkerTransport.ExtractImagePathFromResponse(responseText);
+            var extractedPath = LocalWorkerTransport.ExtractImagePathFromResponse(responseText);
             var url = $"{worker.BaseUrl}/internal/conversations/{Uri.EscapeDataString(conversationId.Trim())}/image";
             if (!string.IsNullOrWhiteSpace(extractedPath))
             {
@@ -260,7 +279,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
                 _ => ".png"
             };
 
-            return new WorkerImageBytes(bytes, ext);
+            return new GeneratedImageData(bytes, ext);
         }
         catch (Exception ex)
         {

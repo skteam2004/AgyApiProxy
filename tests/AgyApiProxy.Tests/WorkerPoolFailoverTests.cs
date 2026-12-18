@@ -12,7 +12,7 @@ namespace AgyApiProxy.Tests;
 
 public sealed class WorkerPoolFailoverTests
 {
-    private sealed class FakeWorkerTransport : IAgyWorkerTransport
+    private sealed class FakeWorkerTransport : IWorkerTransport
     {
         public List<(string WorkerId, AgyRunRequest Request)> Calls { get; } = [];
         public Func<AgyWorkerOptions, AgyRunRequest, IEnumerable<AgyStreamEvent>>? StreamHandler { get; set; }
@@ -45,12 +45,12 @@ public sealed class WorkerPoolFailoverTests
         public Task<bool> DeleteConversationAsync(AgyWorkerOptions worker, string conversationId, CancellationToken ct) =>
             Task.FromResult(conversationId == $"conv-{worker.Id}");
 
-        public Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+        public Task<GeneratedImageData?> GetGeneratedImageAsync(
             AgyWorkerOptions worker,
             string? responseText,
             string? conversationId,
             CancellationToken ct) =>
-            Task.FromResult<WorkerImageBytes?>(null);
+            Task.FromResult<GeneratedImageData?>(null);
     }
 
     private static (AgyCliRunner Runner, WorkerPoolManager Pool, FakeWorkerTransport Transport) CreatePoolRunner(
@@ -78,7 +78,7 @@ public sealed class WorkerPoolFailoverTests
 
         var pool = new WorkerPoolManager(opts);
         var history = new ConversationHistoryStore(opts, NullLogger<ConversationHistoryStore>.Instance, enableDiskPersistence: false);
-        var localTransport = new LocalCliWorkerTransport(opts, NullLogger<LocalCliWorkerTransport>.Instance);
+        var localTransport = new LocalWorkerTransport(opts, NullLogger<LocalWorkerTransport>.Instance);
         var fakeTransport = new FakeWorkerTransport();
         var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, history, NullLogger<AgyCliRunner>.Instance);
         return (runner, pool, fakeTransport);
@@ -282,7 +282,7 @@ public sealed class WorkerPoolFailoverTests
 
         using var pool = new WorkerPoolManager(opts);
         var history = new ConversationHistoryStore(opts, NullLogger<ConversationHistoryStore>.Instance, enableDiskPersistence: false);
-        var localTransport = new LocalCliWorkerTransport(opts, NullLogger<LocalCliWorkerTransport>.Instance);
+        var localTransport = new LocalWorkerTransport(opts, NullLogger<LocalWorkerTransport>.Instance);
         var fakeTransport = new FakeWorkerTransport();
         using var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, history, NullLogger<AgyCliRunner>.Instance);
 

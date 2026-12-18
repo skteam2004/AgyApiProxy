@@ -7,11 +7,11 @@ using Microsoft.Extensions.Options;
 
 namespace AgyApiProxy.Endpoints;
 
-public static class NativeSessionEndpoints
+public static class SessionEndpoints
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static void MapNativeSessionEndpoints(this WebApplication app)
+    public static void MapSessionEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api").WithTags("Sessions");
 
@@ -35,7 +35,7 @@ public static class NativeSessionEndpoints
         })
         .WithName("CreateSession")
         .WithSummary("Create session")
-        .Produces<ChatSessionRecord>(StatusCodes.Status201Created);
+        .Produces<ChatSession>(StatusCodes.Status201Created);
 
         group.MapGet("/sessions", (SessionStore store) =>
             Results.Json(new { sessions = store.List() }, JsonOptions))
@@ -53,7 +53,7 @@ public static class NativeSessionEndpoints
         })
         .WithName("GetSession")
         .WithSummary("Get session")
-        .Produces<ChatSessionRecord>(StatusCodes.Status200OK)
+        .Produces<ChatSession>(StatusCodes.Status200OK)
         .Produces(StatusCodes.Status404NotFound);
 
         group.MapDelete("/sessions/{sessionId}", (
@@ -69,7 +69,7 @@ public static class NativeSessionEndpoints
 
         group.MapPost("/sessions/{sessionId}/chat", async (
             [Description("ID phiên hội thoại")] string sessionId,
-            NativeChatRequest req,
+            SessionChatRequest req,
             HttpContext context,
             SessionStore store,
             IAgyCliRunner runner,
@@ -115,20 +115,20 @@ public static class NativeSessionEndpoints
                 }
 
                 store.UpdateAfterTurn(sessionId, result.ConversationId, result.WorkerId);
-                await context.Response.WriteAsJsonAsync(new NativeChatResponse(
+                await context.Response.WriteAsJsonAsync(new SessionChatResponse(
                     result.ResponseText, model, sessionId, result.ConversationId, result.Usage), ct);
                 return;
             }
 
-            await StreamNativeResponseAsync(context, runner, runReq, model, sessionId, store, ct);
+            await StreamSessionResponseAsync(context, runner, runReq, model, sessionId, store, ct);
         })
         .WithName("ChatInSession")
         .WithSummary("Send message")
-        .Produces<NativeChatResponse>(StatusCodes.Status200OK)
+        .Produces<SessionChatResponse>(StatusCodes.Status200OK)
         .Produces(StatusCodes.Status404NotFound);
 
         group.MapPost("/chat", async (
-            NativeChatRequest req,
+            SessionChatRequest req,
             HttpContext context,
             IAgyCliRunner runner,
             PromptBuilder promptBuilder,
@@ -161,16 +161,16 @@ public static class NativeSessionEndpoints
                     return;
                 }
 
-                await context.Response.WriteAsJsonAsync(new NativeChatResponse(
+                await context.Response.WriteAsJsonAsync(new SessionChatResponse(
                     result.ResponseText, model, null, result.ConversationId, result.Usage), ct);
                 return;
             }
 
-            await StreamNativeResponseAsync(context, runner, runReq, model, null, null, ct);
+            await StreamSessionResponseAsync(context, runner, runReq, model, null, null, ct);
         })
         .WithName("OneShotChat")
         .WithSummary("Quick chat")
-        .Produces<NativeChatResponse>(StatusCodes.Status200OK);
+        .Produces<SessionChatResponse>(StatusCodes.Status200OK);
 
         group.MapGet("/agy/conversations", async (
             [Description("Số lượng phiên tối đa trả về (mặc định 50, nhập 0 để lấy tất cả)")] int? limit,
@@ -195,7 +195,7 @@ public static class NativeSessionEndpoints
         .WithSummary("Delete conversation");
     }
 
-    private static async Task StreamNativeResponseAsync(
+    private static async Task StreamSessionResponseAsync(
         HttpContext context,
         IAgyCliRunner runner,
         AgyRunRequest runReq,

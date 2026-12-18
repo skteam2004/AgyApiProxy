@@ -20,8 +20,8 @@ builder.Services.AddHttpClient(HttpWorkerTransport.HttpClientName, client =>
 
 builder.Services.AddSingleton<WorkerPoolManager>();
 builder.Services.AddSingleton<ConversationHistoryStore>();
-builder.Services.AddSingleton<LocalCliWorkerTransport>();
-builder.Services.AddSingleton<IAgyWorkerTransport, HttpWorkerTransport>();
+builder.Services.AddSingleton<LocalWorkerTransport>();
+builder.Services.AddSingleton<IWorkerTransport, HttpWorkerTransport>();
 builder.Services.AddSingleton<IAgyCliRunner, AgyCliRunner>();
 builder.Services.AddSingleton<PromptBuilder>();
 builder.Services.AddSingleton<SessionStore>();
@@ -142,7 +142,7 @@ app.MapGet("/chat", (IWebHostEnvironment env) =>
 app.MapHealthEndpoints();
 app.MapGeminiEndpoints();
 app.MapOpenAiEndpoints();
-app.MapNativeSessionEndpoints();
+app.MapSessionEndpoints();
 
 app.Run();
 

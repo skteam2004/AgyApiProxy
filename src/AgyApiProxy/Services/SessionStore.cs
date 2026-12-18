@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace AgyApiProxy.Services;
 
-public sealed record ChatSessionRecord(
+public sealed record ChatSession(
     string SessionId,
     string Model,
     string? Title,
@@ -15,12 +15,12 @@ public sealed record ChatSessionRecord(
 
 public sealed class SessionStore
 {
-    private readonly ConcurrentDictionary<string, ChatSessionRecord> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ChatSession> _sessions = new(StringComparer.Ordinal);
 
-    public ChatSessionRecord Create(string model, string? title = null, string? systemInstruction = null)
+    public ChatSession Create(string model, string? title = null, string? systemInstruction = null)
     {
         var now = DateTimeOffset.UtcNow;
-        var session = new ChatSessionRecord(
+        var session = new ChatSession(
             SessionId: Guid.NewGuid().ToString("N"),
             Model: model,
             Title: title,
@@ -34,15 +34,15 @@ public sealed class SessionStore
         return session;
     }
 
-    public ChatSessionRecord? Get(string sessionId) =>
+    public ChatSession? Get(string sessionId) =>
         _sessions.TryGetValue(sessionId, out var session) ? session : null;
 
-    public IReadOnlyList<ChatSessionRecord> List() =>
+    public IReadOnlyList<ChatSession> List() =>
         _sessions.Values.OrderByDescending(s => s.UpdatedAt).ToList();
 
     public bool Delete(string sessionId) => _sessions.TryRemove(sessionId, out _);
 
-    public ChatSessionRecord? UpdateAfterTurn(string sessionId, string? agyConversationId, string? workerId = null)
+    public ChatSession? UpdateAfterTurn(string sessionId, string? agyConversationId, string? workerId = null)
     {
         return _sessions.AddOrUpdate(
             sessionId,

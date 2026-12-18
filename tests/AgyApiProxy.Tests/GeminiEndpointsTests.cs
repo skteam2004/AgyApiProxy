@@ -76,7 +76,7 @@ internal sealed class FakeAgyCliRunner : IAgyCliRunner
 
     public Task<bool> CheckHealthAsync(CancellationToken ct) => Task.FromResult(true);
 
-    public async Task<WorkerImageBytes?> TryReadGeneratedImageAsync(
+    public async Task<GeneratedImageData?> GetGeneratedImageAsync(
         string? responseText,
         string? conversationId,
         string? workerId,
@@ -85,7 +85,7 @@ internal sealed class FakeAgyCliRunner : IAgyCliRunner
         if (!string.IsNullOrWhiteSpace(responseText) && File.Exists(responseText))
         {
             var bytes = await File.ReadAllBytesAsync(responseText, ct);
-            return new WorkerImageBytes(bytes, Path.GetExtension(responseText));
+            return new GeneratedImageData(bytes, Path.GetExtension(responseText));
         }
 
         return null;
@@ -272,13 +272,13 @@ public sealed class OpenAiAndNativeEndpointsTests
 
         var createRes = await client.PostAsJsonAsync("/api/sessions", new { model = "gemini-4-hydrogen-medium", title = "Test" });
         Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
-        var created = await createRes.Content.ReadFromJsonAsync<ChatSessionRecord>();
+        var created = await createRes.Content.ReadFromJsonAsync<ChatSession>();
         Assert.NotNull(created);
 
         // Turn 1
         var turn1 = await client.PostAsJsonAsync($"/api/sessions/{created.SessionId}/chat", new { message = "Turn 1" });
         Assert.Equal(HttpStatusCode.OK, turn1.StatusCode);
-        var turn1Body = await turn1.Content.ReadFromJsonAsync<NativeChatResponse>();
+        var turn1Body = await turn1.Content.ReadFromJsonAsync<SessionChatResponse>();
         Assert.Equal("conv-fake-001", turn1Body!.ConversationId);
 
         // Turn 2 should pass ConversationId back to agy CLI

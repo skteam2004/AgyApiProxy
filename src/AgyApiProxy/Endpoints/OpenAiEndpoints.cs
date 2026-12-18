@@ -233,7 +233,7 @@ public static partial class OpenAiEndpoints
 
         if (!string.IsNullOrWhiteSpace(req.SourceImageUrl))
         {
-            var localRef = await TryLoadGeneratedReferenceImageAsync(req.SourceImageUrl, env, ct);
+            var localRef = await LoadGeneratedReferenceImageAsync(req.SourceImageUrl, env, ct);
             if (localRef is not null)
             {
                 referenceImages.Add(localRef);
@@ -268,7 +268,7 @@ public static partial class OpenAiEndpoints
 
             lastWorkerId = result.WorkerId ?? lastWorkerId;
 
-            var imageData = await runner.TryReadGeneratedImageAsync(result.ResponseText, result.ConversationId, result.WorkerId, ct);
+            var imageData = await runner.GetGeneratedImageAsync(result.ResponseText, result.ConversationId, result.WorkerId, ct);
             if (imageData is null)
             {
                 await WriteOpenAiErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -311,7 +311,7 @@ public static partial class OpenAiEndpoints
     internal static string GetGeneratedImagesDirectory() =>
         Path.Combine(Path.GetTempPath(), "AgyApiProxy", "generated");
 
-    private static async Task<ImageAttachment?> TryLoadGeneratedReferenceImageAsync(
+    private static async Task<ImageAttachment?> LoadGeneratedReferenceImageAsync(
         string sourceImageUrl,
         IWebHostEnvironment env,
         CancellationToken ct)

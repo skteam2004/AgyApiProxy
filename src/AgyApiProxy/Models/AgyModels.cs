@@ -60,7 +60,7 @@ public sealed record AgyConversationSummary(
     string Title,
     string? WorkerId = null);
 
-public sealed record WorkerImageBytes(byte[] Bytes, string FileExtension);
+public sealed record GeneratedImageData(byte[] Bytes, string FileExtension);
 
 public sealed record WorkerStatusSnapshot(
     string Id,
