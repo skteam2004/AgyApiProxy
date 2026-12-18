@@ -242,6 +242,7 @@ public static partial class OpenAiEndpoints
 
         var isEditMode = referenceImages.Count > 0;
         var dataItems = new List<OpenAiImageData>(count);
+        string? lastWorkerId = null;
         for (var i = 0; i < count; i++)
         {
             var agyPrompt = isEditMode
@@ -255,7 +256,7 @@ public static partial class OpenAiEndpoints
                 new AgyRunRequest(
                     agyPrompt,
                     model,
-                    TimeoutSeconds: Math.Max(options.Value.RequestTimeoutSeconds, 120),
+                    TimeoutSeconds: Math.Max(options.Value.RequestTimeoutSeconds, 180),
                     Images: isEditMode ? referenceImages : null),
                 ct);
             if (!result.IsSuccess)
@@ -264,6 +265,8 @@ public static partial class OpenAiEndpoints
                     result.ErrorMessage ?? "agy CLI image generation failed.");
                 return;
             }
+
+            lastWorkerId = result.WorkerId ?? lastWorkerId;
 
             var imageData = await runner.TryReadGeneratedImageAsync(result.ResponseText, result.ConversationId, result.WorkerId, ct);
             if (imageData is null)
@@ -276,8 +279,7 @@ public static partial class OpenAiEndpoints
             var bytes = imageData.Bytes;
             if (returnUrl)
             {
-                var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
-                var genDir = Path.Combine(webRoot, "_generated");
+                var genDir = GetGeneratedImagesDirectory();
                 Directory.CreateDirectory(genDir);
 
                 var ext = string.IsNullOrWhiteSpace(imageData.FileExtension) ? ".png" : imageData.FileExtension;
@@ -299,8 +301,15 @@ public static partial class OpenAiEndpoints
 
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = "application/json; charset=utf-8";
+        if (!string.IsNullOrWhiteSpace(lastWorkerId))
+        {
+            context.Response.Headers["X-Agy-Worker"] = lastWorkerId;
+        }
         await context.Response.WriteAsync(JsonSerializer.Serialize(response, JsonOptions), ct);
     }
+
+    internal static string GetGeneratedImagesDirectory() =>
+        Path.Combine(Path.GetTempPath(), "AgyApiProxy", "generated");
 
     private static async Task<ImageAttachment?> TryLoadGeneratedReferenceImageAsync(
         string sourceImageUrl,
@@ -325,12 +334,19 @@ public static partial class OpenAiEndpoints
             return null;
         }
 
-        var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
-        var genDir = Path.GetFullPath(Path.Combine(webRoot, "_generated"));
+        // Check new temp generated folder first, fallback to legacy wwwroot/_generated
+        var genDir = Path.GetFullPath(GetGeneratedImagesDirectory());
         var fullPath = Path.GetFullPath(Path.Combine(genDir, fileName));
         if (!fullPath.StartsWith(genDir, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
         {
-            return null;
+            var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
+            var legacyDir = Path.GetFullPath(Path.Combine(webRoot, "_generated"));
+            var legacyPath = Path.GetFullPath(Path.Combine(legacyDir, fileName));
+            if (!legacyPath.StartsWith(legacyDir, StringComparison.OrdinalIgnoreCase) || !File.Exists(legacyPath))
+            {
+                return null;
+            }
+            fullPath = legacyPath;
         }
 
         var bytes = await File.ReadAllBytesAsync(fullPath, ct);

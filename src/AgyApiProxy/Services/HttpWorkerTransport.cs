@@ -54,7 +54,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            throw;
+            transportError = $"Worker HTTP error ({worker.Id}): request timed out or was canceled.";
         }
         catch (Exception ex)
         {
@@ -94,7 +94,7 @@ public sealed class HttpWorkerTransport : IAgyWorkerTransport
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    throw;
+                    readError = $"Worker HTTP error ({worker.Id}): stream timed out or was canceled.";
                 }
                 catch (Exception ex)
                 {

@@ -759,12 +759,12 @@
     .gen-img-actions {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 10px;
+      justify-content: flex-end;
+      gap: 6px;
+      padding: 8px 10px;
       border-top: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
       font-size: 11.5px;
-      color: var(--muted);
     }
     .gen-img-actions a {
       color: #c7d2fe;
@@ -1492,7 +1492,7 @@
           const alt = imgMatch[1] || 'Generated image';
           const url = imgMatch[2];
           const safeUrlAttr = url.replace(/'/g, '%27');
-          html.push(`<div class="gen-img-card"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${alt}" loading="lazy" /></a><div class="gen-img-actions"><span>${alt}</span><div style="display:flex;gap:6px;"><button type="button" onclick="selectImageForEdit('${safeUrlAttr}')">Sửa ảnh này</button><a href="${url}" target="_blank" rel="noopener">Mở ảnh</a><a href="${url}" download>Tải về</a></div></div></div>`);
+          html.push(`<div class="gen-img-card"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${alt}" loading="lazy" /></a><div class="gen-img-actions"><button type="button" onclick="selectImageForEdit('${safeUrlAttr}')">✨ Sửa ảnh này</button><a href="${url}" target="_blank" rel="noopener">Mở ảnh</a><a href="${url}" download>Tải về</a></div></div>`);
           continue;
         }
         const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
@@ -1599,6 +1599,11 @@
           throw new Error(`HTTP ${res.status}: ${errText}`);
         }
 
+        const workerId = res.headers.get('X-Agy-Worker');
+        if (workerId) {
+          setWorkerBadge(botEl, workerId);
+        }
+
         const data = await res.json();
         const item = data.data?.[0];
         if (!item?.url && !item?.b64_json) {
@@ -1615,7 +1620,7 @@
           setEditReferenceImage(item.url);
         }
 
-        history.push({ role: 'model', text: mdReply });
+        history.push({ role: 'model', text: mdReply, workerId });
         saveCurrentLocalTurn();
         refreshPoolStatus();
         updateStatus();

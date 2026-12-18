@@ -4,6 +4,7 @@ using AgyApiProxy.Middleware;
 using AgyApiProxy.Models;
 using AgyApiProxy.Options;
 using AgyApiProxy.Services;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.OpenApi;
 using Scalar.AspNetCore;
 
@@ -110,6 +111,14 @@ app.UseExceptionHandler(errApp =>
 
 app.UseMiddleware<ApiKeyAuthMiddleware>();
 app.UseStaticFiles();
+
+var generatedImagesDir = OpenAiEndpoints.GetGeneratedImagesDirectory();
+Directory.CreateDirectory(generatedImagesDir);
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(generatedImagesDir),
+    RequestPath = "/_generated"
+});
 
 // OpenAPI JSON spec & Scalar interactive documentation UI
 app.MapOpenApi();

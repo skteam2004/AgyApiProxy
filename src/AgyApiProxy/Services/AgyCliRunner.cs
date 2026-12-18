@@ -143,6 +143,9 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             }
 
             slot.IncrementActive();
+            _logger.LogInformation(
+                "Dispatching request -> worker '{WorkerId}' ({BaseUrl}) [model={Model}, conv={ConversationId}]",
+                slot.Id, slot.Options.BaseUrl, attemptRequest.Model, attemptRequest.ConversationId ?? "new");
             var shouldRetry = false;
             var assistantText = new StringBuilder();
             string? resolvedConversationId = attemptRequest.ConversationId;
@@ -156,6 +159,9 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
                 await foreach (var evt in _poolTransport.StreamAsync(slot.Options, attemptRequest, timeoutSeconds, effectiveCt))
                 {
+                    // If the caller explicitly canceled (clicked Stop / disconnected), propagate immediately
+                    ct.ThrowIfCancellationRequested();
+
                     if (!hasFlushedContent)
                     {
                         var isFailureEvent =

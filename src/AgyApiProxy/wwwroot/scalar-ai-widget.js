@@ -89,17 +89,31 @@
   }
 
   function isIntroRoute() {
-    const h = (window.location.hash || '').replace(/^#/, '');
-    return !h || h === '/' || h.toLowerCase() === 'description/introduction' || h.toLowerCase() === 'introduction';
+    const h = (window.location.hash || '').replace(/^#/, '').toLowerCase();
+    return !h || h === '/' || h === 'ai-chat' || h === 'description/introduction' || h === 'introduction';
   }
 
-  function toggle(open) {
+  function renameIntroMenu() {
+    const sidebar = document.querySelector('aside, .t-doc__sidebar, [class*="sidebar"]');
+    if (!sidebar) return;
+    const nodes = sidebar.querySelectorAll('a, button, span');
+    for (const el of nodes) {
+      if (el.children.length === 0 && /^introduction$/i.test((el.textContent || '').trim())) {
+        el.textContent = '✨ AI Chat';
+      }
+    }
+  }
+
+  function toggle(open, syncHash = false) {
     const willOpen = typeof open === 'boolean' ? open : !panel.classList.contains('open');
     if (willOpen) {
       syncPanelBounds();
       if (!loaded) {
         frame.src = '/chat?embed=1';
         loaded = true;
+      }
+      if (syncHash && window.location.hash !== '#ai-chat') {
+        history.replaceState(null, '', '#ai-chat');
       }
     }
     panel.classList.toggle('open', willOpen);
@@ -108,15 +122,22 @@
 
   // Replace Scalar's default Introduction view with our AI Chatbot on initial load
   function initLanding() {
+    renameIntroMenu();
     if (isIntroRoute()) {
-      toggle(true);
+      toggle(true, true);
       // Re-sync once Scalar finishes mounting its sidebar
-      setTimeout(syncPanelBounds, 250);
-      setTimeout(syncPanelBounds, 800);
+      setTimeout(() => { syncPanelBounds(); renameIntroMenu(); }, 250);
+      setTimeout(() => { syncPanelBounds(); renameIntroMenu(); }, 800);
+    } else {
+      setTimeout(renameIntroMenu, 300);
+      setTimeout(renameIntroMenu, 1000);
     }
+
+    const observer = new MutationObserver(() => renameIntroMenu());
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  fab.addEventListener('click', () => toggle(true));
+  fab.addEventListener('click', () => toggle(true, true));
   window.addEventListener('resize', () => {
     if (panel.classList.contains('open')) syncPanelBounds();
   });
@@ -134,10 +155,10 @@
     if (!target || target.id === 'agy-ai-fab') return;
 
     const label = (target.innerText || target.getAttribute('aria-label') || '').trim();
-    if (/^(ask\s*ai|introduction)$/i.test(label)) {
+    if (/^(ask\s*ai|introduction|✨\s*ai\s*chat|ai\s*chat)$/i.test(label)) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      toggle(true);
+      toggle(true, true);
       return;
     }
 
