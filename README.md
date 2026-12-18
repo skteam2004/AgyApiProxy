@@ -1,115 +1,268 @@
+<div align="center">
+
 # ⚡ AgyApiProxy
 
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
-[![Docker](https://img.shields.io/badge/Docker-Multi--Account-2496ED?style=flat-square&logo=docker&logoColor=white)](#chạy-nhiều-tài-khoản-bằng-docker)
-[![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-000000?style=flat-square)](https://scalar.com/)
-[![Tests](https://img.shields.io/badge/Tests-29%20Passed-2ea44f?style=flat-square)](#build--test)
+**OpenAI & Google Gemini HTTP/SSE Proxy with Multi-Account Docker Pool for Antigravity CLI (`agy`)**
 
-Proxy HTTP/SSE biến **Antigravity CLI (`agy`)** thành API chuẩn **OpenAI** và **Google Gemini**, hỗ trợ gom nhiều tài khoản `agy` chạy song song trong Docker, tự chuyển acc khi hết quota và có sẵn giao diện chat/tạo ảnh.
+[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
+[![ASP.NET Core](https://img.shields.io/badge/ASP.NET%20Core-Minimal%20API-512BD4?style=flat-square)](https://learn.microsoft.com/aspnet/core/)
+[![Docker](https://img.shields.io/badge/Docker-Multi--Account%20Pool-2496ED?style=flat-square&logo=docker&logoColor=white)](#-multi-account-docker-pool)
+[![Scalar](https://img.shields.io/badge/Docs-Scalar%20OpenAPI-000000?style=flat-square)](https://scalar.com/)
+[![Tests](https://img.shields.io/badge/Tests-29%20Passed-2ea44f?style=flat-square)](#development--testing)
 
----
+Expose local or Docker-isolated **Antigravity CLI (`agy`)** instances via standard **Gemini** and **OpenAI** REST/SSE endpoints—with automatic quota failover, context re-hydration, image generation/editing, and built-in **Scalar Docs + AI Chat UI**.
 
-## Tính năng chính
+[Quick Start](#-quick-start) · [Docker Pool](#-multi-account-docker-pool) · [Configuration](#-configuration) · [API Reference](#-api-reference) · [Examples](#-examples) · [Security](#-security)
 
-- **Chuẩn OpenAI & Gemini:** Dùng trực tiếp với `@google/genai`, OpenAI SDK, VS Code hoặc `curl` (hỗ trợ SSE streaming và gửi ảnh).
-- **Tạo & sửa ảnh (Image-to-Image):** Hỗ trợ `POST /v1/images/generations` (tạo mới hoặc sửa nối tiếp từ ảnh cũ/ảnh dán vào).
-- **Chạy nhiều tài khoản bằng Docker:** Chia tải đều qua nhiều container (`acc1`, `acc2`, `acc3`), tự đổi container khác khi gặp lỗi quota `429` hoặc container tắt, và tự giữ lại ngữ cảnh hội thoại.
-- **Bật/tắt nhanh chế độ Docker:** Chỉ cần đổi `"UseWorkerPool": true / false` trong config để chuyển giữa Docker và `agy` cài trên máy thật.
-- **Giao diện có sẵn:** Mở `/` để dùng luôn **✨ AI Chat** (có tạo/sửa ảnh, xem trạng thái từng container) và tài liệu API **Scalar** (`/scalar/v1`).
+</div>
 
 ---
 
-## Sơ đồ hoạt động
+## Features
+
+- **Gemini & OpenAI Drop-in API**: Supports `:generateContent`, `:streamGenerateContent?alt=sse`, `:countTokens`, `/v1/chat/completions`, Vision (`inlineData` / `image_url`), and `/v1/images/generations`.
+- **Image-to-Image Editing**: Pass `images` (base64) or `source_image_url` (`/_generated/...`) to `/v1/images/generations` for multi-turn image edits.
+- **Multi-Account Docker Pool**: Orchestrates `N` isolated `AgyWorkerAgent` containers with least-busy round-robin routing and per-worker concurrency gates.
+- **Transparent Failover & Context Re-hydration**: Buffers pre-content frames before the first token; on `429` quota, auth, or transport failure, cools down the worker, switches containers, and automatically re-hydrates recent conversation history.
+- **Instant Mode Toggle**: Switch between Docker Pool and host `agy` CLI with a single `"UseWorkerPool": true | false` flag.
+- **Built-in Web UI**: Interactive Scalar OpenAPI docs (`/scalar/v1`) and embedded **✨ AI Chat** (`/chat`) with image gen/edit, worker badges, and live pool health monitor.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    Client["Client / App / /chat"] --> Proxy["AgyApiProxy (:5040)"]
-    Proxy -->|"UseWorkerPool = false"| Local["agy trên máy thật"]
-    Proxy -->|"UseWorkerPool = true"| W1["Docker acc1 (:5101)"]
-    Proxy --> W2["Docker acc2 (:5102)"]
-    Proxy --> W3["Docker acc3 (:5103)"]
+    Client["Client / SDK / /chat"] -->|"HTTP / SSE"| Proxy["AgyApiProxy (:5040)"]
+    subgraph Proxy["AgyApiProxy"]
+        EP["Gemini · OpenAI · Sessions · Health"] --> Runner["AgyCliRunner\nFailover · Pool · History"]
+    end
+    Runner -->|"UseWorkerPool = false"| Local["LocalWorkerTransport\nHost agy CLI"]
+    Runner -->|"UseWorkerPool = true"| W1["agy-acc1 (:5101)"]
+    Runner --> W2["agy-acc2 (:5102)"]
+    Runner --> W3["agy-acc3 (:5103)"]
 ```
 
 ---
 
-## Chạy nhanh (1 tài khoản trên máy thật)
+## Quick Start
 
-Yêu cầu: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) và `agy` CLI đã đăng nhập.
+### Prerequisites
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- **Antigravity CLI (`agy`)** authenticated on host *(Local mode)*, or **Docker Desktop** *(Pool mode)*
 
+### Local Mode (Single Host Account)
 ```powershell
 git clone https://github.com/skteam2004/AgyApiProxy.git
 cd AgyApiProxy
 dotnet run --project src/AgyApiProxy
 ```
 
-Mở trình duyệt tại **`http://localhost:5040`**:
-- `/scalar/v1#ai-chat` — Trang chủ AI Chat kèm menu tài liệu API
-- `/chat` — Giao diện chat toàn màn hình
-- `/health` — Xem trạng thái server và danh sách worker
+Server starts on **`http://localhost:5040`**:
+- `/` → `/scalar/v1#ai-chat` — Scalar API Docs + embedded **✨ AI Chat**
+- `/chat` — Standalone chat & image UI
+- `/openapi/v1.json` — OpenAPI 3.x spec
+- `/health` — Active mode, CLI health, and worker pool status
 
 ---
 
-## Chạy nhiều tài khoản bằng Docker
+## Multi-Account Docker Pool
 
-**Bước 1: Build và chạy 3 container**
+### 1. Build & Start Workers
 ```powershell
 docker compose -f docker/docker-compose.yml up -d --build
 ```
+Starts `agy-acc1` (`:5101`), `agy-acc2` (`:5102`), and `agy-acc3` (`:5103`) bound to `127.0.0.1` with persistent volumes under `docker/worker-data/` *(gitignored)*.
 
-**Bước 2: Đăng nhập từng tài khoản Google vào từng container**
+### 2. Authenticate Each Container
 ```powershell
 docker exec -it agy-acc1 agy login --no-browser
 docker exec -it agy-acc2 agy login --no-browser
 docker exec -it agy-acc3 agy login --no-browser
 ```
+Verify status:
+```powershell
+docker exec -it agy-acc1 agy login --status
+```
 
-**Bước 3: Khai báo worker vào `src/AgyApiProxy/appsettings.Development.json`** *(mẫu có sẵn tại `docker/appsettings.pool.example.json`)* rồi chạy `dotnet run --project src/AgyApiProxy`.
-
-> Dữ liệu đăng nhập được lưu tại `docker/worker-data/` và file `appsettings.Development.json` đã được bỏ qua trong `.gitignore` nên không bị đẩy lên Git.
+### 3. Configure & Run Proxy
+Copy `docker/appsettings.pool.example.json` into `src/AgyApiProxy/appsettings.Development.json` *(gitignored)* and start `AgyApiProxy`:
+```powershell
+dotnet run --project src/AgyApiProxy
+```
 
 ---
 
-## Cấu hình chính (`AgyProxy` trong `appsettings.json`)
+## Configuration
 
-| Khóa cấu hình | Mặc định | Ý nghĩa |
+Configure under `AgyProxy` in `src/AgyApiProxy/appsettings.json` (override secrets in `appsettings.Development.json`):
+
+```json
+{
+  "AgyProxy": {
+    "CliPath": "agy",
+    "DefaultModel": "gemini-4-hydrogen-medium",
+    "ApiKeys": [],
+    "AllowedOrigins": ["*"],
+    "SandboxWorkingDirectory": "sandbox-cwd",
+    "MaxConcurrentRequests": 4,
+    "RequestTimeoutSeconds": 120,
+    "UseSandboxFlag": true,
+    "UseWorkerPool": true,
+    "QuotaCooldownSeconds": 120,
+    "ErrorCooldownSeconds": 30,
+    "MaxFailoverAttempts": 3,
+    "FallbackOnPinnedWorkerQuota": false,
+    "Workers": []
+  }
+}
+```
+
+| Option | Default | Description |
 | :--- | :--- | :--- |
-| `ApiKeys` | `[]` | Danh sách API key bảo vệ proxy (để trống = tắt xác thực khi dev) |
-| `DefaultModel` | `gemini-4-hydrogen-medium` | Model mặc định khi client không truyền |
-| `UseWorkerPool` | `true` | `true`: dùng danh sách `Workers` Docker; `false`: chạy `agy` trên máy thật |
-| `Workers` | `[]` | Danh sách container `{ Id, BaseUrl, ApiSecret, MaxConcurrentRequests, Enabled }` |
-| `QuotaCooldownSeconds` | `120` | Thời gian tạm nghỉ (giây) khi 1 acc gặp lỗi quota `429` |
-| `FallbackOnPinnedWorkerQuota` | `false` | `true`: tự nhảy sang container khác + bơm lại lịch sử khi acc cũ tắt/hết quota |
+| `CliPath` | `"agy"` | CLI executable path for Local mode |
+| `DefaultModel` | `"gemini-4-hydrogen-medium"` | Fallback model ID |
+| `ApiKeys` | `[]` | Allowed API keys (`[]` disables auth for local dev) |
+| `UseWorkerPool` | `true` | Routes via `Workers` when `true` and non-empty; forces host CLI when `false` |
+| `Workers` | `[]` | Worker list: `{ Id, BaseUrl, ApiSecret, MaxConcurrentRequests, Enabled }` |
+| `QuotaCooldownSeconds` | `120` | Cooldown on `429` / quota errors |
+| `ErrorCooldownSeconds` | `30` | Cooldown on connection/transport errors (auto-probed if no healthy worker remains) |
+| `MaxFailoverAttempts` | `3` | Max workers attempted per request |
+| `FallbackOnPinnedWorkerQuota` | `false` | Re-hydrates conversation history onto another worker when pinned worker fails |
+| `MaxConcurrentRequests` | `4` | Max concurrent processes in Local mode |
+| `RequestTimeoutSeconds` | `120` | Per-request timeout (`>= 180s` for image endpoints) |
 
 ---
 
-## Các API chính
+## API Reference
 
-| Nhóm | Endpoint | Công dụng |
+### Gemini API (`/v1beta` · `/v1`)
+| Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| **OpenAI** | `POST /v1/chat/completions` | Chat text / Vision (`stream: true/false`) |
-| **OpenAI** | `POST /v1/images/generations` | Tạo ảnh & sửa ảnh (`url`, `b64_json`, `images`, `source_image_url`) |
-| **Gemini** | `POST /v1beta/models/{model}:generateContent` | Chat chuẩn Google AI Studio |
-| **Gemini** | `POST /v1beta/models/{model}:streamGenerateContent?alt=sse` | Chat streaming chuẩn Gemini |
-| **Session** | `POST /api/chat` · `/api/sessions` | Chat giữ phiên theo `--conversation` |
-| **System** | `GET /health` | Kiểm tra trạng thái server & từng container worker |
+| `GET` | `/v1beta/models` · `/v1/models` | List models (`models/{id}`) |
+| `GET` | `/v1beta/models/{model}` | Get model metadata |
+| `POST` | `/v1beta/models/{model}:generateContent` | Non-streaming generation + `inlineData` images |
+| `POST` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` | SSE streaming (omit `alt=sse` for JSON array) |
+| `POST` | `/v1beta/models/{model}:countTokens` | Token estimation |
+
+### OpenAI API (`/v1` · `/v1beta/openai`)
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/v1beta/openai/models` · `/v1/models` *(Bearer)* | List models |
+| `POST` | `/v1/chat/completions` | Chat completions (`stream: true/false`, Vision `image_url`) |
+| `POST` | `/v1/images/generations` | Image generation & editing (`b64_json`, `url`, `images`, `source_image_url`; returns `X-Agy-Worker`) |
+
+### Sessions & System
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST/GET/DELETE` | `/api/sessions[/{sessionId}]` | Manage persistent sessions |
+| `POST` | `/api/sessions/{sessionId}/chat` · `/api/chat` | Chat reusing `agy --conversation` |
+| `GET/DELETE` | `/api/agy/conversations[/{id}]` | List or clean CLI conversations across workers |
+| `GET` | `/health` | Proxy mode, health, and per-worker status |
 
 ---
 
-## Build & Test
+## Examples
+
+### Google GenAI SDK (`@google/genai`)
+```ts
+import { GoogleGenAI } from "@google/genai";
+
+const ai = new GoogleGenAI({
+  apiKey: "your-proxy-key",
+  httpOptions: { baseUrl: "http://localhost:5040" },
+});
+
+const res = await ai.models.generateContent({
+  model: "gemini-4-hydrogen-medium",
+  contents: "Explain ASP.NET Core Minimal APIs in 2 sentences.",
+});
+console.log(res.text);
+```
+
+### OpenAI Chat (`curl`)
+```bash
+curl -X POST http://localhost:5040/v1/chat/completions \
+  -H "Authorization: Bearer your-proxy-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-4-hydrogen-medium",
+    "messages": [{ "role": "user", "content": "Hello!" }],
+    "stream": false
+  }'
+```
+
+### Image Generation & Editing (`curl`)
+```bash
+# Generate
+curl -X POST http://localhost:5040/v1/images/generations \
+  -H "Authorization: Bearer your-proxy-key" \
+  -H "Content-Type: application/json" \
+  -d '{ "prompt": "Fluffy cat by a sunny window", "size": "1:1", "response_format": "url" }'
+
+# Edit (Image-to-Image)
+curl -X POST http://localhost:5040/v1/images/generations \
+  -H "Authorization: Bearer your-proxy-key" \
+  -H "Content-Type: application/json" \
+  -d '{ "prompt": "Move the same cat onto a green lawn", "source_image_url": "/_generated/<file>.jpg", "response_format": "url" }'
+```
+
+### VS Code Custom Endpoint (`settings.json`)
+```json
+{
+  "name": "AgyApiProxy",
+  "vendor": "customendpoint",
+  "apiKey": "your-proxy-key",
+  "apiType": "chat-completions",
+  "models": [
+    {
+      "id": "gemini-4-hydrogen-medium",
+      "name": "Gemini 4 Hydrogen (Medium)",
+      "url": "http://localhost:5040/v1/chat/completions",
+      "vision": true
+    }
+  ]
+}
+```
+
+---
+
+## Security
+
+- **Sandboxed Execution**: Runs `agy` in an isolated `sandbox-cwd` with `--sandbox` and `--disable-slash-commands`; never passes `--dangerously-skip-permissions`.
+- **Constant-Time Auth**: Validates client API keys (`?key=`, `x-goog-api-key`, `Bearer`) and internal `X-Worker-Secret` using `CryptographicOperations.FixedTimeEquals`.
+- **No Shell Injection / Path Traversal**: Uses `ProcessStartInfo.ArgumentList`, UTF-8 `stdin` NDJSON framing, and strict path checks for generated images.
+- **Clean Cancellation**: Client aborts propagate to `AgyWorkerAgent` and terminate the Linux `agy` process tree immediately.
+
+---
+
+## Development & Testing
 
 ```powershell
 dotnet build AgyApiProxy.slnx
-dotnet test AgyApiProxy.slnx
+dotnet test AgyApiProxy.slnx --verbosity normal
 ```
 
-### Cấu trúc thư mục
+### Project Structure
 
 ```text
 AgyApiProxy/
 ├── AgyApiProxy.slnx
-├── docker/                     # Dockerfile.worker, docker-compose.yml, config mẫu
+├── docker/
+│   ├── Dockerfile.worker              # .NET 10 + Linux agy CLI image
+│   ├── docker-compose.yml             # 3 isolated workers (acc1..3)
+│   └── appsettings.pool.example.json  # Pool config template
 ├── src/
-│   ├── AgyApiProxy/            # Proxy chính (Endpoints, Models, Options, Services, wwwroot)
-│   └── AgyWorkerAgent/         # Web API siêu nhẹ chạy bên trong mỗi container Docker
-└── tests/AgyApiProxy.Tests/    # 29 unit tests
+│   ├── AgyApiProxy/
+│   │   ├── Endpoints/                 # GeminiEndpoints, OpenAiEndpoints, SessionEndpoints, HealthEndpoints
+│   │   ├── Middleware/                # ApiKeyAuthMiddleware
+│   │   ├── Models/                    # AgyModels, GeminiModels, OpenAiModels, SessionModels
+│   │   ├── Options/                   # AgyProxyOptions, AgyWorkerOptions
+│   │   ├── Services/                  # AgyCliRunner (+IAgyCliRunner), HttpWorkerTransport (+IWorkerTransport),
+│   │   │                              # LocalWorkerTransport, WorkerPoolManager, AgyErrorClassifier,
+│   │   │                              # ConversationHistoryStore, AgyStreamParser, PromptBuilder, SessionStore
+│   │   ├── wwwroot/                   # /chat UI & scalar-ai-widget.js
+│   │   └── Program.cs
+│   └── AgyWorkerAgent/                # Minimal HTTP worker running inside each Docker container
+└── tests/AgyApiProxy.Tests/           # 29 xUnit tests
 ```
