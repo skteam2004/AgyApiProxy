@@ -43,14 +43,17 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         _localConcurrencyGate = new SemaphoreSlim(maxConcurrent, maxConcurrent);
     }
 
-    public int ActiveRequests => _pool.HasWorkers
+    private bool IsWorkerPoolActive => _options.Value.UseWorkerPool && _pool.HasWorkers;
+
+    public int ActiveRequests => IsWorkerPoolActive
         ? _pool.TotalActiveRequests
         : Volatile.Read(ref _localActiveRequests);
 
-    public IReadOnlyList<WorkerStatusSnapshot> GetWorkerStatuses() => _pool.GetSnapshots();
+    public IReadOnlyList<WorkerStatusSnapshot> GetWorkerStatuses() =>
+        IsWorkerPoolActive ? _pool.GetSnapshots() : [];
 
     public IAsyncEnumerable<AgyStreamEvent> StreamAsync(AgyRunRequest request, CancellationToken ct) =>
-        _pool.HasWorkers
+        IsWorkerPoolActive
             ? StreamFromPoolAsync(request, ct)
             : StreamLocalAsync(request, ct);
 
@@ -315,7 +318,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
             }
 
             IReadOnlyList<AgyModelDescriptor> discovered = [];
-            if (!_pool.HasWorkers)
+            if (!IsWorkerPoolActive)
             {
                 discovered = await _localTransport.ListModelsAsync(LocalWorkerOptions, ct);
             }
@@ -350,7 +353,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
     public async Task<IReadOnlyList<AgyConversationSummary>> ListConversationsAsync(int limit, CancellationToken ct)
     {
-        if (!_pool.HasWorkers)
+        if (!IsWorkerPoolActive)
         {
             return await _localTransport.ListConversationsAsync(LocalWorkerOptions, limit, ct);
         }
@@ -375,7 +378,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
     public async Task<bool> DeleteConversationAsync(string conversationId, CancellationToken ct)
     {
-        if (!_pool.HasWorkers)
+        if (!IsWorkerPoolActive)
         {
             return await _localTransport.DeleteConversationAsync(LocalWorkerOptions, conversationId, ct);
         }
@@ -414,7 +417,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
 
     public async Task<bool> CheckHealthAsync(CancellationToken ct)
     {
-        if (!_pool.HasWorkers)
+        if (!IsWorkerPoolActive)
         {
             return await _localTransport.CheckHealthAsync(LocalWorkerOptions, ct);
         }
@@ -435,7 +438,7 @@ public sealed class AgyCliRunner : IAgyCliRunner, IDisposable
         string? workerId,
         CancellationToken ct)
     {
-        if (!_pool.HasWorkers)
+        if (!IsWorkerPoolActive)
         {
             return await _localTransport.TryReadGeneratedImageAsync(LocalWorkerOptions, responseText, conversationId, ct);
         }

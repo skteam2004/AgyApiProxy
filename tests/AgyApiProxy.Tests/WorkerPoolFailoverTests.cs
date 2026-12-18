@@ -267,6 +267,28 @@ public sealed class WorkerPoolFailoverTests
         Assert.Equal("Hi HTTP!", events[3].FullResponse);
     }
 
+    [Fact]
+    public void UseWorkerPoolFalse_DisablesWorkerPoolEvenWhenWorkersConfigured()
+    {
+        var opts = Microsoft.Extensions.Options.Options.Create(new AgyProxyOptions
+        {
+            UseWorkerPool = false,
+            Workers =
+            [
+                new AgyWorkerOptions { Id = "acc1", BaseUrl = "http://127.0.0.1:5101", Enabled = true }
+            ]
+        });
+
+        using var pool = new WorkerPoolManager(opts);
+        var localTransport = new LocalCliWorkerTransport(opts, NullLogger<LocalCliWorkerTransport>.Instance);
+        var fakeTransport = new FakeWorkerTransport();
+        using var runner = new AgyCliRunner(opts, pool, localTransport, fakeTransport, NullLogger<AgyCliRunner>.Instance);
+
+        Assert.True(pool.HasWorkers);
+        Assert.Empty(runner.GetWorkerStatuses());
+        Assert.Empty(fakeTransport.Calls);
+    }
+
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

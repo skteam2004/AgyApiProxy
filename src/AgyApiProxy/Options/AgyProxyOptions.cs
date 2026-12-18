@@ -36,8 +36,14 @@ public sealed partial class AgyProxyOptions
         "You are a helpful AI assistant. Respond with text only. Do not attempt to read/write files or execute shell commands.";
 
     /// <summary>
+    /// Enables routing requests through the configured HTTP worker pool (Docker/remote AgyWorkerAgent instances).
+    /// Set to false to force running agy CLI directly on the host machine without removing the Workers configuration.
+    /// </summary>
+    public bool UseWorkerPool { get; set; } = true;
+
+    /// <summary>
     /// Optional pool of remote/container HTTP workers (AgyWorkerAgent).
-    /// When empty, AgyApiProxy runs agy CLI locally on the host.
+    /// When empty (or when UseWorkerPool is false), AgyApiProxy runs agy CLI locally on the host.
     /// </summary>
     public List<AgyWorkerOptions> Workers { get; set; } = [];
     public int QuotaCooldownSeconds { get; set; } = 120;
